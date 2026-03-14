@@ -265,7 +265,7 @@ profileRoutes.put('/:did', async (c) => {
 	}
 
 	await db.update(profiles).set({
-		...(body.displayName && { displayName: body.displayName }),
+		...(body.displayName && { displayName: body.displayName.toLowerCase() }),
 		...(body.bio !== undefined && { bio: body.bio }),
 		...(body.age !== undefined && { age: body.age }),
 		...(body.tags !== undefined && { tags: JSON.stringify(body.tags) }),

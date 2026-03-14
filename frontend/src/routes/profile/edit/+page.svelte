@@ -150,7 +150,7 @@
 			);
 
 			await updateProfile(myDid, {
-				displayName: displayName.trim() || undefined,
+				displayName: displayName.trim().toLowerCase() || undefined,
 				bio: bio.trim(),
 				age: age ? parseInt(age) : undefined,
 				tags,

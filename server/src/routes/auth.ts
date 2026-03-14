@@ -35,7 +35,7 @@ auth.post('/register', async (c) => {
 
 	await db.insert(profiles).values({
 		did: body.did,
-		displayName: body.displayName,
+		displayName: body.displayName.toLowerCase(),
 		publicKey: body.publicKey,
 		boxPublicKey: body.boxPublicKey,
 	});

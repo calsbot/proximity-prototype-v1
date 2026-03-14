@@ -23,7 +23,8 @@
 	});
 
 	async function createIdentity() {
-		if (!displayName.trim()) {
+		displayName = displayName.trim().toLowerCase();
+		if (!displayName) {
 			error = 'pick a name to get started';
 			return;
 		}
