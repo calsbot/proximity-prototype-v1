@@ -411,7 +411,7 @@
 		<div class="card-body email-section">
 			<label class="checkbox-row">
 				<input type="checkbox" bind:checked={wantsUpdates} />
-				<span>send me project updates</span>
+				<span>subscribe to project updates</span>
 			</label>
 			{#if wantsUpdates}
 				<input type="email" bind:value={updateEmail} placeholder="you@example.com" class="email-input" />
