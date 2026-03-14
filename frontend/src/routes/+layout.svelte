@@ -228,7 +228,7 @@
 			<a href="/profile/edit" class="nav-item" class:active={activeNav === 'profile'}>
 				<span class="nav-label">profile</span>
 			</a>
-			<a href="https://cryptpad.fr/form/#/2/form/view/44z61IFZ7azDQnYRFB5RsGOlP8n29vV2CpfU7PQe2ow/" target="_blank" rel="noopener" class="nav-report">report</a>
+			<a href="https://cryptpad.fr/form/#/2/form/view/44z61IFZ7azDQnYRFB5RsGOlP8n29vV2CpfU7PQe2ow/" target="_blank" rel="noopener" class="nav-report"><span class="nav-report-full">report</span><span class="nav-report-short">?</span></a>
 		</nav>
 	{/if}
 </div>
@@ -320,6 +320,17 @@
 		color: var(--text-tertiary);
 		text-decoration: none;
 		padding: 4px 6px;
+	}
+	.nav-report-short {
+		display: none;
+	}
+	@media (max-width: 480px) {
+		.nav-report-full {
+			display: none;
+		}
+		.nav-report-short {
+			display: inline;
+		}
 	}
 
 	.offline-banner {
