@@ -397,6 +397,16 @@
 		}
 	});
 
+	// Re-scroll when peer profile loads (it shrinks card-body height)
+	$effect(() => {
+		if (peerProfile && messagesEl && messages.length > 0) {
+			requestAnimationFrame(() => {
+				scrollToBottom();
+				requestAnimationFrame(scrollToBottom);
+			});
+		}
+	});
+
 	// Auto-scroll on new messages or pending message
 	$effect(() => {
 		const _msgs = messages.length;
