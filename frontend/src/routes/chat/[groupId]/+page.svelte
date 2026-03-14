@@ -21,6 +21,7 @@
 	let sending = $state(false);
 	let pendingMessage = $state<{ text: string; isMedia: boolean } | null>(null);
 	let messagesEl: HTMLDivElement | undefined = $state();
+	let inputEl: HTMLInputElement | undefined = $state();
 	let isGroupChat = $state(false);
 	let groupMembers = $state<Array<{ did: string; displayName: string; boxPublicKey: string | null; role?: string }>>([]);
 
@@ -235,6 +236,13 @@
 		})();
 	});
 
+	// Auto-focus message input
+	$effect(() => {
+		if (inputEl) {
+			inputEl.focus();
+		}
+	});
+
 	// Fetch peer profile for DM header
 	$effect(() => {
 		const did = myDid;
@@ -371,16 +379,31 @@
 		}
 	});
 
+	function scrollToBottom() {
+		if (messagesEl) {
+			messagesEl.scrollTop = messagesEl.scrollHeight;
+		}
+	}
+
+	// Scroll to bottom when messages first render
+	$effect(() => {
+		if (messagesEl && messages.length > 0) {
+			// Messages are in the DOM — scroll after paint
+			requestAnimationFrame(() => {
+				scrollToBottom();
+				// Second frame in case images/content cause reflow
+				requestAnimationFrame(scrollToBottom);
+			});
+		}
+	});
+
 	// Auto-scroll on new messages or pending message
 	$effect(() => {
 		const _msgs = messages.length;
 		const _pending = pendingMessage;
-		tick().then(() => {
-			if (messagesEl) {
-				messagesEl.scrollTop = messagesEl.scrollHeight;
-			}
-		});
+		tick().then(scrollToBottom);
 	});
+
 
 	// Mark as read when viewing
 	$effect(() => {
@@ -539,6 +562,9 @@
 			input = text; // restore on failure
 		} finally {
 			sending = false;
+			// Tick so disabled attr clears before focus
+			await new Promise(r => setTimeout(r, 0));
+			inputEl?.focus();
 		}
 	}
 
@@ -1441,7 +1467,7 @@
 		<form class="composer" class:has-preview={!!stagedPreviewUrl} onsubmit={(e) => { e.preventDefault(); handleSend(); }}>
 			<input type="file" accept=".jpg,.jpeg,.png,.gif,.webp,.mp4,.mov,.webm" onchange={handleFileAttach} hidden bind:this={fileInput} />
 			<button type="button" class="attach-btn" onclick={() => fileInput?.click()} disabled={!convo && !pendingPeer}>+</button>
-			<input type="text" bind:value={input} placeholder="message..." disabled={(!convo && !pendingPeer) || sending} />
+			<input type="text" bind:value={input} bind:this={inputEl} placeholder="message..." disabled={(!convo && !pendingPeer) || sending} autofocus />
 			<button type="submit" disabled={(!convo && !pendingPeer) || sending || (!input.trim() && !stagedFile)}>send</button>
 		</form>
 	{/if}
@@ -1596,6 +1622,8 @@
 		display: flex;
 		align-items: baseline;
 		gap: 8px;
+		text-wrap: wrap;
+		text-align: left;
 	}
 	.mine .bubble {
 		background: var(--bg-surface);
