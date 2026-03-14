@@ -311,6 +311,8 @@
 			swipeX = 0;
 			swipeLocked = false;
 		}
+		// Don't reset if already locked open for this conversation
+		if (swipeLocked && swipeId === groupId) return;
 		swipeId = groupId;
 	}
 
@@ -335,6 +337,8 @@
 
 	function handleSwipeEnd() {
 		if (!swipeId) return;
+		// Don't reset if locked — user is tapping the delete button
+		if (swipeLocked) { swiping = false; return; }
 		if (swipeX < -SWIPE_THRESHOLD) {
 			swipeX = -SWIPE_THRESHOLD;
 			swipeLocked = true;
