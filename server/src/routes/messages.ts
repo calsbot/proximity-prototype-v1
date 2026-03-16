@@ -320,3 +320,47 @@ messageRoutes.post('/sealed-group', async (c) => {
 
 	return c.json({ ok: true, ids });
 });
+
+/**
+ * GET /messages/peers?did=...
+ * Returns DIDs that this user has exchanged DMs with (for backup restore).
+ * Only returns unique peer DIDs and their groupIds, no message content.
+ */
+messageRoutes.get('/peers', async (c) => {
+	const did = c.req.query('did');
+	if (!did) return c.json({ error: 'Missing did' }, 400);
+
+	// Find all unique groupIds where this DID sent or received messages
+	// that look like DM groupIds (start with "dm_")
+	const sent = await db.selectDistinct({ groupId: encryptedMessages.groupId, peerDid: encryptedMessages.recipientDid })
+		.from(encryptedMessages)
+		.where(eq(encryptedMessages.senderDid, did))
+		.all();
+
+	const received = await db.selectDistinct({ groupId: encryptedMessages.groupId, peerDid: encryptedMessages.senderDid })
+		.from(encryptedMessages)
+		.where(eq(encryptedMessages.recipientDid, did))
+		.all();
+
+	// Also check accepted DM invitations (both directions)
+	const sentInvites = await db.select({ groupId: dmInvitations.groupId, peerDid: dmInvitations.recipientDid })
+		.from(dmInvitations)
+		.where(eq(dmInvitations.senderDid, did))
+		.all();
+
+	const receivedInvites = await db.select({ groupId: dmInvitations.groupId, peerDid: dmInvitations.senderDid })
+		.from(dmInvitations)
+		.where(eq(dmInvitations.recipientDid, did))
+		.all();
+
+	// Merge and deduplicate by peerDid
+	const peersMap = new Map<string, string>(); // peerDid → groupId
+	for (const row of [...sent, ...received, ...sentInvites, ...receivedInvites]) {
+		if (row.peerDid !== did && !peersMap.has(row.peerDid)) {
+			peersMap.set(row.peerDid, row.groupId);
+		}
+	}
+
+	const peers = Array.from(peersMap.entries()).map(([peerDid, groupId]) => ({ peerDid, groupId }));
+	return c.json(peers);
+});

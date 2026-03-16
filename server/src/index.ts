@@ -441,6 +441,14 @@ export default {
 				const data = JSON.parse(message);
 
 				if (data.type === 'register') {
+					// Kick existing connection for this DID (single-session enforcement)
+					const existing = wsClients.get(data.did);
+					if (existing && existing !== ws) {
+						try {
+							existing.send(JSON.stringify({ type: 'signed_out', reason: 'signed_in_elsewhere' }));
+							existing.close();
+						} catch {}
+					}
 					wsClients.set(data.did, ws);
 					(ws as any).did = data.did;
 					touchLastSeen(data.did);

@@ -90,6 +90,15 @@
 		const target = event.target as HTMLInputElement;
 		const file = target.files?.[0];
 		if (!file) return;
+
+		const confirmed = confirm(
+			'Restoring a backup will sign you out on all other devices using this identity. Previous message history on this device will not be available.\n\nContinue?'
+		);
+		if (!confirmed) {
+			target.value = '';
+			return;
+		}
+
 		importingBackup = true;
 		importError = '';
 		try {

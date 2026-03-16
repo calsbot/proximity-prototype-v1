@@ -168,6 +168,10 @@ export function fetchMessages(did: string, since?: string) {
 	}>(`/messages?${params}`);
 }
 
+export function getMessagePeers(did: string) {
+	return request<Array<{ peerDid: string; groupId: string }>>(`/messages/peers?did=${encodeURIComponent(did)}`);
+}
+
 // --- Groups ---
 
 export function createGroup(name: string, creatorDid: string, initialMembers?: string[]) {

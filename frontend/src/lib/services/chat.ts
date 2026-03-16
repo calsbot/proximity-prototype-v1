@@ -69,6 +69,7 @@ import {
 	checkCsam,
 	listGroups,
 	checkDmAccepted,
+	getMessagePeers,
 } from '$lib/api';
 import { connect, onMessage, wsSend, disconnect } from './websocket';
 import { requestCountStore } from '$lib/stores/requestCount';
@@ -184,6 +185,53 @@ export async function initChat(): Promise<void> {
 	initialized = true;
 
 	await loadConversations(state.identity.did);
+
+	// Sync server-side memberships into local store (for backup restore / new browser).
+	// Creates empty conversation entries for groups and DMs the server knows about
+	// but this browser doesn't have locally. No crypto state is touched.
+	try {
+		const localConvos = get(conversationsStore);
+		const localGroupIds = new Set(localConvos.map(c => c.groupId));
+
+		// Sync groups
+		const serverGroups = await listGroups(state.identity.did);
+		for (const group of serverGroups) {
+			if (localGroupIds.has(group.id)) continue;
+			getOrCreateConversation(
+				group.id,
+				group.creatorDid,
+				group.name,
+				'',
+				null,
+				true
+			);
+			console.log(`[chat] Synced group from server: ${group.name}`);
+		}
+
+		// Sync DM peers
+		const dmPeers = await getMessagePeers(state.identity.did);
+		for (const { peerDid, groupId } of dmPeers) {
+			if (localGroupIds.has(groupId)) continue;
+			// Fetch peer profile for display name and boxPublicKey
+			try {
+				const profile = await getProfile(peerDid);
+				getOrCreateConversation(
+					groupId,
+					peerDid,
+					profile.displayName,
+					profile.boxPublicKey || '',
+					null,
+					false
+				);
+				console.log(`[chat] Synced DM from server: ${profile.displayName}`);
+			} catch {
+				// Peer profile may be deleted — create with placeholder name
+				getOrCreateConversation(groupId, peerDid, peerDid.slice(-8), '', null, false);
+			}
+		}
+	} catch (e) {
+		console.warn('[chat] Server sync failed (non-fatal):', e);
+	}
 
 	// Ensure delivery token exists and is registered with server
 	await loadOrCreateDeliveryToken(state.identity.did);

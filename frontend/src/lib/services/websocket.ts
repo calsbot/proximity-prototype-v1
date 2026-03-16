@@ -13,6 +13,7 @@ let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let myDid: string | null = null;
+let signedOut = false; // Prevents reconnection after being kicked by another device
 const handlers: Set<MessageHandler> = new Set();
 
 // --- Activity tracking ---
@@ -66,6 +67,7 @@ const WS_URL = getWsUrl();
  * Connect to the WebSocket server and register with our DID.
  */
 export function connect(did: string): void {
+	if (signedOut) return; // Don't reconnect after being kicked
 	attachActivityListeners();
 
 	if (ws && ws.readyState === WebSocket.OPEN) {
@@ -107,6 +109,14 @@ export function connect(did: string): void {
 	ws.onmessage = (event) => {
 		try {
 			const data = JSON.parse(event.data);
+			// Handle sign-out kick from server (another device signed in with same identity)
+			if (data.type === 'signed_out') {
+				console.log('[ws] Signed out: another device signed in with this identity');
+				signedOut = true; // Prevent auto-reconnect
+				disconnect();
+				window.dispatchEvent(new CustomEvent('signed-out-elsewhere'));
+				return;
+			}
 			for (const handler of handlers) {
 				handler(data);
 			}
@@ -125,10 +135,10 @@ export function connect(did: string): void {
 }
 
 function scheduleReconnect(): void {
-	if (reconnectTimer) return;
+	if (reconnectTimer || signedOut) return;
 	reconnectTimer = setTimeout(() => {
 		reconnectTimer = null;
-		if (myDid) connect(myDid);
+		if (myDid && !signedOut) connect(myDid);
 	}, 3000);
 }
 
