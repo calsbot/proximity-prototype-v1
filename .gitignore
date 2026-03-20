@@ -34,3 +34,8 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Demo
+scripts/
+frontend/src/routes/demo-seed/
+frontend/src/routes/demo-backup/

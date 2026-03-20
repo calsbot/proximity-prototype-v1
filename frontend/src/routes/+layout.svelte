@@ -261,7 +261,10 @@
 	}
 	main {
 		flex: 1;
+		display: flex;
+		flex-direction: column;
 		padding: 0 0 16px;
+		min-height: 0;
 	}
 
 	/* Bottom navigation */

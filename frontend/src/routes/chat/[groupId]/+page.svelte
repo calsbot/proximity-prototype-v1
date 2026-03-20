@@ -5,7 +5,7 @@
 	import { conversationsStore, markRead, getOrCreateConversation, markConversationLeft, unmarkConversationLeft, markConversationPeerLeft, unmarkConversationPeerLeft, diffGroupMembers, addMessage, muteConversation, unmuteConversation, resetSealedSender, markDmAccepted } from '$lib/stores/conversations';
 	import { sendChatMessage, sendDMMediaMessage, initChat, sendGroupMessage, sendGroupMediaMessage, bootstrapSenderKeys, distributeMySenderKey, rotateGroupKey, handleMediaViewed, startConversation, getConversationId } from '$lib/services/chat';
 	import { getGroup, getProfile, leaveGroup, kickMember, transferAdmin, inviteToGroup, setInviteLinkHash, requestJoinGroup, listJoinRequests, respondToJoinRequest, acceptDMInvitation, declineDMInvitation, getDMInvitations, submitFlag, leaveDM, getDMStatus, sendDMInvitation } from '$lib/api';
-	import { goto } from '$app/navigation';
+	import { goto, beforeNavigate } from '$app/navigation';
 	import { randomHex, sha256Hex } from '$lib/crypto/util';
 	import { createSignedFlag, type FlagPayload } from '$lib/crypto/moderation';
 	import { getDecryptedAvatarUrl } from '$lib/services/avatar';
@@ -21,7 +21,7 @@
 	let sending = $state(false);
 	let pendingMessage = $state<{ text: string; isMedia: boolean } | null>(null);
 	let messagesEl: HTMLDivElement | undefined = $state();
-	let inputEl: HTMLInputElement | undefined = $state();
+	let inputEl: HTMLDivElement | undefined = $state();
 	let isGroupChat = $state(false);
 	let groupMembers = $state<Array<{ did: string; displayName: string; boxPublicKey: string | null; role?: string }>>([]);
 
@@ -504,7 +504,16 @@
 			}
 		} catch {}
 	}
+	let chatEl: HTMLDivElement;
+	let debugText = $state('');
+	let fullViewportHeight = $state(0);
+
+	let vvCleanup: (() => void) | null = null;
+
 	onMount(() => {
+		fullViewportHeight = window.innerHeight;
+		const screenH = window.screen.height;
+
 		window.addEventListener('group-member-joined', handleMemberJoinedEvent);
 		window.addEventListener('group-member-removed', handleMemberRemoved);
 		window.addEventListener('group-join-request', handleJoinRequest);
@@ -513,7 +522,41 @@
 		window.addEventListener('dm-peer-left', handleDmPeerLeft);
 		window.addEventListener('dm-accepted', handleDmAccepted);
 		window.addEventListener('dm-invitation', handleDmInvitation);
+		document.body.style.overflow = 'hidden';
+
+		const resizeHandler = () => {
+			const vv = window.visualViewport;
+			if (!vv || !chatEl) return;
+			const reference = fullViewportHeight || screenH || 800;
+			const keyboardHeight = reference - vv.height;
+			debugText = `kb:${Math.round(keyboardHeight)} vh:${Math.round(vv.height)} orig:${Math.round(reference)}`;
+			if (keyboardHeight > 100) {
+				chatEl.style.height = vv.height + 'px';
+				document.documentElement.scrollTop = 0;
+				document.body.scrollTop = 0;
+			} else {
+				chatEl.style.height = '';
+			}
+		};
+		window.visualViewport?.addEventListener('resize', resizeHandler);
+		window.visualViewport?.addEventListener('scroll', resizeHandler);
+		vvCleanup = () => {
+			window.visualViewport?.removeEventListener('resize', resizeHandler);
+			window.visualViewport?.removeEventListener('scroll', resizeHandler);
+			chatEl?.style.removeProperty('height');
+		};
 	});
+
+	function cleanupChat() {
+		document.body.style.overflow = '';
+		if (chatEl) {
+			chatEl.style.height = '';
+		}
+		const nav = document.querySelector('.bottom-nav') as HTMLElement | null;
+		if (nav) nav.style.display = '';
+		vvCleanup?.();
+	}
+
 	onDestroy(() => {
 		window.removeEventListener('group-member-joined', handleMemberJoinedEvent);
 		window.removeEventListener('group-member-removed', handleMemberRemoved);
@@ -523,6 +566,10 @@
 		window.removeEventListener('dm-peer-left', handleDmPeerLeft);
 		window.removeEventListener('dm-accepted', handleDmAccepted);
 		window.removeEventListener('dm-invitation', handleDmInvitation);
+		cleanupChat();
+	});
+	beforeNavigate(() => {
+		cleanupChat();
 	});
 
 	async function ensureConversation(): Promise<void> {
@@ -541,6 +588,7 @@
 		if (!input.trim() || sending) return;
 		const text = input.trim();
 		input = '';
+		if (inputEl) inputEl.innerText = '';
 		sending = true;
 		// If replying to an invitation, mark accepted BEFORE sending so sendChatMessage
 		// doesn't treat this as first contact and send another invitation back
@@ -570,6 +618,7 @@
 		} catch (e) {
 			console.error('Failed to send:', e);
 			input = text; // restore on failure
+			if (inputEl) inputEl.innerText = text;
 		} finally {
 			sending = false;
 			// Tick so disabled attr clears before focus
@@ -1117,7 +1166,8 @@
 	}
 </script>
 
-<div class="chat" class:map-mode={activeTab === 'map'}>
+{#if debugText}<div style="position:fixed;top:0;left:0;background:red;color:white;z-index:9999;font-size:10px;padding:2px 6px;">{debugText}</div>{/if}
+<div class="chat" class:map-mode={activeTab === 'map'} bind:this={chatEl}>
 	<div class="card">
 		<div class="card-header">
 			<div class="header-top">
@@ -1474,12 +1524,29 @@
 				<button class="preview-remove" onclick={clearStaged}>&times;</button>
 			</div>
 		{/if}
-		<form class="composer" class:has-preview={!!stagedPreviewUrl} onsubmit={(e) => { e.preventDefault(); handleSend(); }}>
+		<div class="composer" class:has-preview={!!stagedPreviewUrl}>
 			<input type="file" accept=".jpg,.jpeg,.png,.gif,.webp,.mp4,.mov,.webm" onchange={handleFileAttach} hidden bind:this={fileInput} />
 			<button type="button" class="attach-btn" onclick={() => fileInput?.click()} disabled={!convo && !pendingPeer}>+</button>
-			<input type="text" bind:value={input} bind:this={inputEl} placeholder="message..." disabled={(!convo && !pendingPeer) || sending} autofocus />
-			<button type="submit" disabled={(!convo && !pendingPeer) || sending || (!input.trim() && !stagedFile)}>send</button>
-		</form>
+			<div
+				bind:this={inputEl}
+				contenteditable="true"
+				role="textbox"
+				inputmode="text"
+				enterkeyhint="send"
+				data-placeholder="message..."
+				onkeydown={(e) => {
+					if (e.key === 'Enter' && !e.shiftKey) {
+						e.preventDefault();
+						handleSend();
+					}
+				}}
+				oninput={() => {
+					input = inputEl?.innerText || '';
+				}}
+				class="ce-input"
+			></div>
+			<button type="button" onclick={handleSend} disabled={(!convo && !pendingPeer) || sending || (!input.trim() && !stagedFile)}>send</button>
+		</div>
 	{/if}
 </div>
 
@@ -1495,18 +1562,27 @@
 
 <style>
 	.chat {
+		position: fixed;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 100dvh;
+		max-width: 600px;
+		margin: 0 auto;
+		padding: max(12px, var(--safe-top)) 16px calc(var(--nav-height) + var(--safe-bottom)) 16px;
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-		height: calc(100dvh - var(--nav-height) - var(--safe-bottom) - 24px - 8px);
+		z-index: 5;
+		box-sizing: border-box;
 	}
 	.card {
 		border: 1px solid var(--border);
 		border-radius: var(--radius);
-		overflow: hidden;
 		flex: 1;
 		display: flex;
 		flex-direction: column;
+		overflow: hidden;
 	}
 	.card-header {
 		display: flex;
@@ -1925,6 +2001,39 @@
 		margin-left: auto;
 	}
 
+	/* Composer */
+	.composer {
+		display: flex;
+		align-items: flex-end;
+		gap: 4px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		padding: 2px;
+		flex-shrink: 0;
+		background: var(--bg);
+	}
+	.ce-input {
+		flex: 1;
+		min-height: 20px;
+		max-height: 120px;
+		overflow-y: auto;
+		padding: 8px 12px;
+		font-size: 14px;
+		line-height: 1.4;
+		color: var(--text);
+		background: transparent;
+		border: none;
+		outline: none;
+		white-space: pre-wrap;
+		word-break: break-word;
+		-webkit-user-select: text;
+		user-select: text;
+	}
+	.ce-input:empty::before {
+		content: attr(data-placeholder);
+		color: var(--text-muted);
+		pointer-events: none;
+	}
 	/* Attach + media */
 	.attach-btn {
 		border: none;
