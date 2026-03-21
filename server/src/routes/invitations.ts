@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { db } from '../db';
 import { dmInvitations, dmLeaves, blocks, profiles, encryptedMessages, groupMembers } from '../db/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, or } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { wsClients } from '../index';
 
@@ -157,7 +157,10 @@ invitationRoutes.get('/dm', async (c) => {
 	if (!did) return c.json({ error: 'did required' }, 400);
 
 	const pending = await db.select().from(dmInvitations).where(
-		and(eq(dmInvitations.recipientDid, did), eq(dmInvitations.status, 'pending'))
+		and(
+			or(eq(dmInvitations.recipientDid, did), eq(dmInvitations.senderDid, did)),
+			eq(dmInvitations.status, 'pending')
+		)
 	).all();
 
 	// Enrich with sender's boxPublicKey for crypto

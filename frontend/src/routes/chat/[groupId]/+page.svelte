@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import { tick, onMount, onDestroy } from 'svelte';
 	import { identityStore } from '$lib/stores/identity';
-	import { conversationsStore, markRead, getOrCreateConversation, markConversationLeft, unmarkConversationLeft, markConversationPeerLeft, unmarkConversationPeerLeft, diffGroupMembers, addMessage, muteConversation, unmuteConversation, resetSealedSender, markDmAccepted } from '$lib/stores/conversations';
+	import { conversationsStore, markRead, getOrCreateConversation, markConversationLeft, unmarkConversationLeft, markConversationPeerLeft, unmarkConversationPeerLeft, diffGroupMembers, addMessage, muteConversation, unmuteConversation, resetSealedSender, markDmAccepted, updateConversationKeys } from '$lib/stores/conversations';
 	import { sendChatMessage, sendDMMediaMessage, initChat, sendGroupMessage, sendGroupMediaMessage, bootstrapSenderKeys, distributeMySenderKey, rotateGroupKey, handleMediaViewed, startConversation, getConversationId } from '$lib/services/chat';
 	import { getGroup, getProfile, leaveGroup, kickMember, transferAdmin, inviteToGroup, setInviteLinkHash, requestJoinGroup, listJoinRequests, respondToJoinRequest, acceptDMInvitation, declineDMInvitation, getDMInvitations, submitFlag, leaveDM, getDMStatus, sendDMInvitation } from '$lib/api';
 	import { goto, beforeNavigate } from '$app/navigation';
@@ -158,6 +158,7 @@
 
 	// Outgoing invitation sent — block further messages until accepted
 	let outgoingInviteSent = $state(false);
+	let ratchetBroken = $state(false);
 
 	// Profile expand view states
 	let showingProfile = $state(false);
@@ -356,6 +357,36 @@
 		})();
 	});
 
+	// If DM conversation exists but has no keys, try to derive them from peer's boxPublicKey
+	$effect(() => {
+		const c = convo;
+		const id = $identityStore.identity;
+		if (!c || c.isGroup || c.keys || !id || !c.peerDid) return;
+		(async () => {
+			try {
+				const profile = await getProfile(c.peerDid!);
+				if (!profile.boxPublicKey) {
+					ratchetBroken = true;
+					return;
+				}
+				const { deriveConversationKeys } = await import('$lib/crypto/messaging');
+				const { decodeBase64 } = await import('$lib/crypto/util');
+				const keys = await deriveConversationKeys(
+					id.boxSecretKey,
+					id.boxPublicKey,
+					id.did,
+					decodeBase64(profile.boxPublicKey),
+					c.peerDid!
+				);
+				// Update the existing conversation's keys (don't create a new one — groupId may differ)
+				updateConversationKeys(groupId, keys);
+			} catch (e) {
+				console.error('[chat] Failed to derive keys for DM:', e);
+				ratchetBroken = true;
+			}
+		})();
+	});
+
 	// Load member avatars when members tab is active
 	$effect(() => {
 		if (activeTab !== 'members' || !isGroupChat) return;
@@ -487,6 +518,12 @@
 			outgoingInviteSent = false;
 		}
 	}
+	function handleDmDecryptFailed(e: Event) {
+		const { groupId: gid } = (e as CustomEvent).detail;
+		if (gid === groupId && !isGroupChat) {
+			ratchetBroken = true;
+		}
+	}
 	async function handleDmInvitation(e: Event) {
 		const { groupId: gid, senderDisplayName } = (e as CustomEvent).detail;
 		if (gid !== groupId || !myDid || isGroupChat) return;
@@ -522,6 +559,7 @@
 		window.addEventListener('dm-peer-left', handleDmPeerLeft);
 		window.addEventListener('dm-accepted', handleDmAccepted);
 		window.addEventListener('dm-invitation', handleDmInvitation);
+		window.addEventListener('dm-decrypt-failed', handleDmDecryptFailed);
 		document.body.style.overflow = 'hidden';
 
 		const resizeHandler = () => {
@@ -567,6 +605,7 @@
 		window.removeEventListener('dm-peer-left', handleDmPeerLeft);
 		window.removeEventListener('dm-accepted', handleDmAccepted);
 		window.removeEventListener('dm-invitation', handleDmInvitation);
+		window.removeEventListener('dm-decrypt-failed', handleDmDecryptFailed);
 		cleanupChat();
 	});
 	beforeNavigate(() => {
@@ -762,6 +801,40 @@
 				chatRequestSent = true;
 			} else {
 				rejoinError = 'failed to send chat request.';
+			}
+		} finally {
+			requestingChat = false;
+		}
+	}
+
+	async function handleReconnect() {
+		const state = $identityStore;
+		if (!state.identity || !convo?.peerDid) return;
+		requestingChat = true;
+		try {
+			// Clear local keys so fresh ones are derived on next accept
+			resetSealedSender(groupId);
+
+			const myProfile = await getProfile(state.identity.did);
+			await sendDMInvitation({
+				senderDid: state.identity.did,
+				recipientDid: convo.peerDid,
+				groupId,
+				senderDisplayName: myProfile.displayName,
+				senderAvatarMediaId: myProfile.avatarMediaId ?? undefined,
+				senderAvatarKey: myProfile.avatarKey ?? undefined,
+				senderAvatarNonce: myProfile.avatarNonce ?? undefined,
+				senderGeohashCell: myProfile.geohashCells ? JSON.parse(myProfile.geohashCells)?.[0] : undefined,
+				firstMessageCiphertext: '',
+				firstMessageNonce: '',
+				firstMessageEpoch: 0,
+			});
+			ratchetBroken = false;
+			outgoingInviteSent = true;
+		} catch (e: any) {
+			if (e?.message?.includes('already pending')) {
+				ratchetBroken = false;
+				outgoingInviteSent = true;
 			}
 		} finally {
 			requestingChat = false;
@@ -1508,6 +1581,13 @@
 				<span class="left-error">{rejoinError}</span>
 			{/if}
 		</div>
+	{:else if ratchetBroken && !isGroupChat}
+		<div class="invite-banner">
+			<span class="left-text">messages can't be decrypted — keys out of sync.</span>
+			<button class="small" onclick={handleReconnect} disabled={requestingChat}>
+				{requestingChat ? 'reconnecting...' : 'reconnect'}
+			</button>
+		</div>
 	{:else if outgoingInviteSent && !isGroupChat}
 		<div class="invite-banner">
 			<span class="invite-sent-title">request sent</span>
@@ -1525,7 +1605,7 @@
 			</div>
 		{/if}
 		<div class="composer" class:has-preview={!!stagedPreviewUrl}>
-			<input type="file" accept=".jpg,.jpeg,.png,.gif,.webp,.mp4,.mov,.webm" onchange={handleFileAttach} hidden bind:this={fileInput} />
+			<input type="file" accept=".jpg,.jpeg,.png,.gif,.webp,.mp4,.mov,.webm" onchange={handleFileAttach} hidden tabindex="-1" aria-hidden="true" style="display:none" bind:this={fileInput} />
 			<button type="button" class="attach-btn" onclick={() => fileInput?.click()} disabled={!convo && !pendingPeer}>+</button>
 			<div
 				bind:this={inputEl}
@@ -2009,7 +2089,7 @@
 	/* Composer */
 	.composer {
 		display: flex;
-		align-items: flex-end;
+		align-items: center;
 		gap: 4px;
 		border: 1px solid var(--border);
 		border-radius: var(--radius);

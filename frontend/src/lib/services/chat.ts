@@ -1394,6 +1394,11 @@ async function handleIncomingMessage(data: {
 		if (data.id) processedServerIds.add(`srv-${data.id}`);
 		processedServerIds.add(dedupId);
 		console.warn('[chat] Failed to decrypt message (will not retry):', (e as Error)?.message ?? e, 'epoch=' + data.epoch);
+
+		// For DMs, notify the UI so it can offer to re-establish the conversation
+		if (!convo.isGroup) {
+			window.dispatchEvent(new CustomEvent('dm-decrypt-failed', { detail: { groupId: data.groupId } }));
+		}
 	}
 }
 
