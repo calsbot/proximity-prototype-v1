@@ -505,8 +505,8 @@
 		} catch {}
 	}
 	let chatEl: HTMLDivElement;
-	let debugText = $state('');
 	let fullViewportHeight = $state(0);
+	let keyboardOpen = $state(false);
 
 	let vvCleanup: (() => void) | null = null;
 
@@ -529,12 +529,13 @@
 			if (!vv || !chatEl) return;
 			const reference = fullViewportHeight || screenH || 800;
 			const keyboardHeight = reference - vv.height;
-			debugText = `kb:${Math.round(keyboardHeight)} vh:${Math.round(vv.height)} orig:${Math.round(reference)}`;
 			if (keyboardHeight > 100) {
+				keyboardOpen = true;
 				chatEl.style.height = vv.height + 'px';
 				document.documentElement.scrollTop = 0;
 				document.body.scrollTop = 0;
 			} else {
+				keyboardOpen = false;
 				chatEl.style.height = '';
 			}
 		};
@@ -1166,7 +1167,6 @@
 	}
 </script>
 
-{#if debugText}<div style="position:fixed;top:0;left:0;background:red;color:white;z-index:9999;font-size:10px;padding:2px 6px;">{debugText}</div>{/if}
 <div class="chat" class:map-mode={activeTab === 'map'} bind:this={chatEl}>
 	<div class="card">
 		<div class="card-header">
@@ -1369,7 +1369,7 @@
 			</div>
 		{/if}
 
-		{#if !isGroupChat && peerProfile && showingProfile}
+		{#if !isGroupChat && peerProfile && showingProfile && !keyboardOpen}
 			<div class="card-body profile-view-body">
 				<!-- svelte-ignore a11y_click_events_have_key_events -->
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1388,7 +1388,7 @@
 				</div>
 			</div>
 		{:else if activeTab === 'chat' || !isGroupChat}
-			{#if !isGroupChat && peerProfile}
+			{#if !isGroupChat && peerProfile && !keyboardOpen}
 				<!-- svelte-ignore a11y_click_events_have_key_events -->
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div class="compact-profile" onclick={() => { showingProfile = true; }}>
@@ -1542,6 +1542,11 @@
 				}}
 				oninput={() => {
 					input = inputEl?.innerText || '';
+				}}
+				onpaste={(e) => {
+					e.preventDefault();
+					const text = e.clipboardData?.getData('text/plain') || '';
+					document.execCommand('insertText', false, text);
 				}}
 				class="ce-input"
 			></div>
@@ -2011,6 +2016,7 @@
 		padding: 2px;
 		flex-shrink: 0;
 		background: var(--bg);
+		margin-bottom: 8px;
 	}
 	.ce-input {
 		flex: 1;
