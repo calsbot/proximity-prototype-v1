@@ -56,6 +56,10 @@ invitationRoutes.post('/dm', async (c) => {
 	const sharesGroup = recipientGroups.some(g => senderGroupIds.has(g.groupId));
 
 	if (sharesGroup) {
+		// Reconnect: purge ALL old messages for this group so ratchets start clean
+		await db.delete(encryptedMessages).where(eq(encryptedMessages.groupId, body.groupId));
+		console.log(`[invitations] Reconnect: purged old messages for group=${body.groupId}`);
+
 		const id = nanoid();
 		await db.insert(dmInvitations).values({
 			id,
@@ -210,6 +214,10 @@ invitationRoutes.post('/dm/:id/accept', async (c) => {
 	// Clear any DM leave records (reconnection case)
 	await db.delete(dmLeaves).where(eq(dmLeaves.groupId, inv.groupId));
 
+	// Purge old messages so ratchets start clean on reconnect
+	await db.delete(encryptedMessages).where(eq(encryptedMessages.groupId, inv.groupId));
+	console.log(`[invitations] Accept: purged old messages for group=${inv.groupId}`);
+
 	// Now deliver the first message into encrypted_messages so the recipient gets it
 	// Skip if empty ciphertext (reconnection request with no message)
 	if (inv.firstMessageCiphertext) {
@@ -333,12 +341,18 @@ invitationRoutes.get('/dm-accepted', async (c) => {
 	const groupId = c.req.query('groupId');
 	if (!groupId) return c.json({ error: 'groupId required' }, 400);
 
-	const accepted = await db.select({ id: dmInvitations.id })
+	// Return the LATEST accepted invitation (most recent reconnect)
+	const accepted = await db.select({ id: dmInvitations.id, createdAt: dmInvitations.createdAt })
 		.from(dmInvitations)
 		.where(and(eq(dmInvitations.groupId, groupId), eq(dmInvitations.status, 'accepted')))
-		.limit(1).get();
+		.orderBy(dmInvitations.createdAt)
+		.all();
 
-	return c.json({ accepted: !!accepted });
+	const latest = accepted.length > 0 ? accepted[accepted.length - 1] : null;
+	return c.json({
+		accepted: !!latest,
+		lastAcceptedAt: latest?.createdAt?.toISOString() ?? null,
+	});
 });
 
 /**

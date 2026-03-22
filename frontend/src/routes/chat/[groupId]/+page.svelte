@@ -3,7 +3,7 @@
 	import { tick, onMount, onDestroy } from 'svelte';
 	import { identityStore } from '$lib/stores/identity';
 	import { conversationsStore, markRead, getOrCreateConversation, markConversationLeft, unmarkConversationLeft, markConversationPeerLeft, unmarkConversationPeerLeft, diffGroupMembers, addMessage, muteConversation, unmuteConversation, resetSealedSender, markDmAccepted, updateConversationKeys } from '$lib/stores/conversations';
-	import { sendChatMessage, sendDMMediaMessage, initChat, sendGroupMessage, sendGroupMediaMessage, bootstrapSenderKeys, distributeMySenderKey, rotateGroupKey, handleMediaViewed, startConversation, getConversationId } from '$lib/services/chat';
+	import { sendChatMessage, sendDMMediaMessage, initChat, sendGroupMessage, sendGroupMediaMessage, bootstrapSenderKeys, distributeMySenderKey, rotateGroupKey, handleMediaViewed, startConversation, getConversationId, markKeyReset } from '$lib/services/chat';
 	import { getGroup, getProfile, leaveGroup, kickMember, transferAdmin, inviteToGroup, setInviteLinkHash, requestJoinGroup, listJoinRequests, respondToJoinRequest, acceptDMInvitation, declineDMInvitation, getDMInvitations, submitFlag, leaveDM, getDMStatus, sendDMInvitation } from '$lib/api';
 	import { goto, beforeNavigate } from '$app/navigation';
 	import { randomHex, sha256Hex } from '$lib/crypto/util';
@@ -159,6 +159,7 @@
 	// Outgoing invitation sent — block further messages until accepted
 	let outgoingInviteSent = $state(false);
 	let ratchetBroken = $state(false);
+	let suppressDecryptErrors = $state(false);
 
 	// Profile expand view states
 	let showingProfile = $state(false);
@@ -357,6 +358,18 @@
 		})();
 	});
 
+	// If DM conversation has keys with mismatched groupId (from old derive bug), clear them to force re-derive
+	$effect(() => {
+		const c = convo;
+		if (!c || c.isGroup || !c.keys || !c.peerDid) return;
+		if (c.keys.groupId && c.keys.groupId !== groupId) {
+			console.log(`[chat] Keys groupId mismatch: stored=${c.keys.groupId.slice(0, 8)} actual=${groupId.slice(0, 8)} — clearing for re-derive`);
+			conversationsStore.update(convos =>
+				convos.map(cv => cv.groupId !== groupId ? cv : { ...cv, keys: null })
+			);
+		}
+	});
+
 	// If DM conversation exists but has no keys, try to derive them from peer's boxPublicKey
 	$effect(() => {
 		const c = convo;
@@ -378,8 +391,12 @@
 					decodeBase64(profile.boxPublicKey),
 					c.peerDid!
 				);
-				// Update the existing conversation's keys (don't create a new one — groupId may differ)
+				// Override derived groupId with actual conversation groupId (they may differ)
+				keys.groupId = groupId;
+				console.log(`[chat] Page auto-derive: groupId=${groupId.slice(0, 8)} sendCounter=${keys.sendCounter} recvCounter=${keys.recvCounter} epoch=${keys.epoch} sharedKey=${keys.sharedKey?.slice(0, 8)}...`);
 				updateConversationKeys(groupId, keys);
+				// Old messages from previous ratchet sessions will still fail to decrypt — suppress those errors
+				suppressDecryptErrors = true;
 			} catch (e) {
 				console.error('[chat] Failed to derive keys for DM:', e);
 				ratchetBroken = true;
@@ -520,7 +537,7 @@
 	}
 	function handleDmDecryptFailed(e: Event) {
 		const { groupId: gid } = (e as CustomEvent).detail;
-		if (gid === groupId && !isGroupChat) {
+		if (gid === groupId && !isGroupChat && !outgoingInviteSent && !pendingIncomingInvite && !suppressDecryptErrors) {
 			ratchetBroken = true;
 		}
 	}
@@ -812,8 +829,16 @@
 		if (!state.identity || !convo?.peerDid) return;
 		requestingChat = true;
 		try {
-			// Clear local keys so fresh ones are derived on next accept
+			// Clear local keys + messages so fresh ones are derived after peer accepts
 			resetSealedSender(groupId);
+			markKeyReset(groupId); // Prevent dm_accepted WS event from double-clearing
+			conversationsStore.update(convos => {
+				const updated = convos.map(c => {
+					if (c.groupId !== groupId) return c;
+					return { ...c, keys: null, messages: [], dmAccepted: false };
+				});
+				return updated;
+			});
 
 			const myProfile = await getProfile(state.identity.did);
 			await sendDMInvitation({
@@ -831,10 +856,12 @@
 			});
 			ratchetBroken = false;
 			outgoingInviteSent = true;
+			suppressDecryptErrors = true;
 		} catch (e: any) {
 			if (e?.message?.includes('already pending')) {
 				ratchetBroken = false;
 				outgoingInviteSent = true;
+				suppressDecryptErrors = true;
 			}
 		} finally {
 			requestingChat = false;
@@ -853,6 +880,7 @@
 			resetSealedSender(groupId);
 			pendingIncomingInvite = null;
 			pendingPeer = null;
+			suppressDecryptErrors = true;
 			const { forcePoll } = await import('$lib/services/chat');
 			forcePoll();
 		} catch (e) {
