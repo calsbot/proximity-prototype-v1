@@ -65,14 +65,26 @@
 		initIdentitySync();
 
 		// Listen for sign-out kick from server (another device signed in with same identity)
-		// Don't clear identity — just stop WS and show alert. User can refresh to reclaim session.
-		window.addEventListener('signed-out-elsewhere', () => {
-			alert('Your session was taken over by another device. Refresh to reclaim it.');
+		// Await identity clear (fast), then redirect. Skip slow full DB wipe.
+		window.addEventListener('signed-out-elsewhere', async () => {
+			try {
+				const { clearIdentityFromStorage } = await import('$lib/crypto/identity');
+				const { clearIdentitySession } = await import('$lib/stores/identity');
+				await clearIdentityFromStorage();
+				clearIdentitySession();
+				localStorage.clear();
+				sessionStorage.clear();
+			} catch (e) {
+				console.error('Sign-out cleanup failed:', e);
+			}
+			window.location.href = '/setup';
 		});
 
 		try {
 			// Always load the canonical identity from IndexedDB (shared across all tabs)
+			console.log('[layout] Loading identity from storage...');
 			const identity = await loadIdentityFromStorage();
+			console.log('[layout] Identity loaded:', identity ? `did=${identity.did.slice(-8)}` : 'null');
 
 			// If sessionStorage has a different identity, overwrite it with the canonical one
 			const cached = restoreIdentityFromSession();
@@ -80,7 +92,9 @@
 				cacheIdentityInSession(identity);
 			}
 			if (identity) {
+				console.log('[layout] Checking registration...');
 				const registered = await ensureRegistered(identity);
+				console.log('[layout] Registered:', registered);
 				if (!registered) {
 					const path = page.url.pathname;
 					if (path.startsWith('/invite')) {
@@ -101,6 +115,7 @@
 					identityStore.set({ identity, loading: false, error: null });
 				}
 			} else {
+				console.log('[layout] No identity — checking other tabs...');
 				// Try to get identity from another tab
 				requestIdentityFromTabs();
 				await new Promise<void>((resolve) => {
@@ -112,10 +127,12 @@
 					});
 					setTimeout(() => { unsub(); resolve(); }, 300);
 				});
+				console.log('[layout] Tab check done');
 
 				// Check if another tab provided it
 				const fromTab = restoreIdentityFromSession();
 				if (fromTab) {
+					console.log('[layout] Got identity from tab');
 					const registered = await ensureRegistered(fromTab);
 					if (registered) {
 						identityStore.set({ identity: fromTab, loading: false, error: null });
@@ -129,6 +146,7 @@
 						}
 					}
 				} else {
+					console.log('[layout] No identity from tabs — redirecting to setup');
 					identityStore.set({ identity: null, loading: false, error: null });
 					// No identity — redirect to setup unless already there
 					const path = page.url.pathname;
@@ -139,9 +157,11 @@
 					}
 				}
 			}
-		} catch {
+		} catch (e) {
+			console.error('[layout] Identity load failed:', e);
 			identityStore.set({ identity: null, loading: false, error: 'failed to load identity' });
 		}
+		console.log('[layout] checked = true');
 		checked = true;
 
 		// Check if current user is flagged + count invitations
@@ -163,7 +183,8 @@
 					listPendingInvites(id.did),
 					listMyAdminJoinRequests(id.did),
 				]);
-				requestCountStore.set(dmInvs.length + groupInvs.length + adminJoinReqs.length);
+				const incomingDMs = dmInvs.filter(inv => inv.recipientDid === id.did);
+				requestCountStore.set(incomingDMs.length + groupInvs.length + adminJoinReqs.length);
 			} catch {}
 		}
 	});

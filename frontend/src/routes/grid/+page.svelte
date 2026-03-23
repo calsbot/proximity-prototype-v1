@@ -288,11 +288,12 @@
 				getDMInvitations(did),
 				listPendingInvites(did),
 			]);
+			const incomingDMs = dmInvs.filter(inv => inv.recipientDid === did);
 			const senders = new Set<string>();
-			for (const inv of dmInvs) senders.add(inv.senderDid);
+			for (const inv of incomingDMs) senders.add(inv.senderDid);
 			for (const inv of groupInvs) senders.add(inv.inviterDid);
 			requestSenderDids = senders;
-			requestCountStore.set(dmInvs.length + groupInvs.length);
+			requestCountStore.set(incomingDMs.length + groupInvs.length);
 		} catch {}
 	}
 

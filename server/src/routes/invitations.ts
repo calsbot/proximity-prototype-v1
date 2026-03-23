@@ -53,7 +53,9 @@ invitationRoutes.post('/dm', async (c) => {
 	const recipientGroups = await db.select({ groupId: groupMembers.groupId })
 		.from(groupMembers).where(eq(groupMembers.did, body.recipientDid)).all();
 	const senderGroupIds = new Set(senderGroups.map(g => g.groupId));
-	const sharesGroup = recipientGroups.some(g => senderGroupIds.has(g.groupId));
+	const sharedGroupId = recipientGroups.find(g => senderGroupIds.has(g.groupId))?.groupId;
+	const sharesGroup = !!sharedGroupId;
+	console.log(`[invitations] sharesGroup check: sender=${body.senderDid.slice(-8)} groups=[${senderGroups.map(g => g.groupId.slice(0,8)).join(',')}] recipient=${body.recipientDid.slice(-8)} groups=[${recipientGroups.map(g => g.groupId.slice(0,8)).join(',')}] shared=${sharedGroupId?.slice(0,8) ?? 'none'}`);
 
 	if (sharesGroup) {
 		// Reconnect: purge ALL old messages for this group so ratchets start clean
@@ -348,9 +350,11 @@ invitationRoutes.get('/dm-accepted', async (c) => {
 		.orderBy(dmInvitations.createdAt)
 		.all();
 
-	const latest = accepted.length > 0 ? accepted[accepted.length - 1] : null;
+	// Only return lastAcceptedAt if there are 2+ accepted invitations (meaning a reconnect happened)
+	// A single accepted invitation is just the first-time DM — no key reset needed
+	const latest = accepted.length >= 2 ? accepted[accepted.length - 1] : null;
 	return c.json({
-		accepted: !!latest,
+		accepted: accepted.length > 0,
 		lastAcceptedAt: latest?.createdAt?.toISOString() ?? null,
 	});
 });

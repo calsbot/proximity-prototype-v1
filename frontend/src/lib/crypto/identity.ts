@@ -137,21 +137,27 @@ export async function saveIdentityToStorage(identity: Identity): Promise<void> {
  * Returns null if no identity found.
  */
 export async function loadIdentityFromStorage(): Promise<Identity | null> {
-	// Try IndexedDB first
+	// Try IndexedDB first (with timeout — openDB can hang if DB is being deleted)
 	try {
 		const { openDB } = await import('idb');
-		const db = await openDB('proximity', 2, {
+		const dbPromise = openDB('proximity', 2, {
 			upgrade(db) {
 				if (!db.objectStoreNames.contains('identity')) {
 					db.createObjectStore('identity');
 				}
 			}
 		});
+		const timeout = new Promise<never>((_, reject) =>
+			setTimeout(() => reject(new Error('IndexedDB open timeout')), 3000)
+		);
+		const db = await Promise.race([dbPromise, timeout]);
 		const stored: StoredIdentity | undefined = await db.get('identity', 'current');
 		if (stored && stored.did && stored.secretKey) {
 			return deserializeIdentity(stored);
 		}
-	} catch {}
+	} catch (e) {
+		console.warn('[identity] IndexedDB load failed:', e);
+	}
 
 	// Fallback to localStorage
 	try {

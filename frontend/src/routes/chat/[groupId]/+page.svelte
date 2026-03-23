@@ -835,7 +835,7 @@
 			conversationsStore.update(convos => {
 				const updated = convos.map(c => {
 					if (c.groupId !== groupId) return c;
-					return { ...c, keys: null, messages: [], dmAccepted: false };
+					return { ...c, keys: null, dmAccepted: false };
 				});
 				return updated;
 			});

@@ -154,7 +154,7 @@
 				myPendingRequests = await listMyPendingRequests(did);
 			} catch {}
 			try {
-				dmInvitations = await getDMInvitations(did);
+				dmInvitations = (await getDMInvitations(did)).filter(inv => inv.recipientDid === did);
 				// Enrich: fetch avatars and ages
 				for (const inv of dmInvitations) {
 					// Avatar

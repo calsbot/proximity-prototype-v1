@@ -444,14 +444,18 @@ export default {
 					// Only kick if a DIFFERENT browser/device connects (different browserSession).
 					// Same browser tabs share localStorage so they have the same session ID.
 					const existing = wsClients.get(data.did);
+					console.log(`[ws] Register: did=${data.did.slice(-8)} session=${data.browserSession?.slice(0, 8) ?? 'none'} existingSession=${(existing as any)?.browserSession?.slice(0, 8) ?? 'none'} sameWs=${existing === ws}`);
 					if (existing && existing !== ws) {
 						const existingSession = (existing as any).browserSession;
 						const newSession = data.browserSession;
 						if (existingSession && newSession && existingSession !== newSession) {
+							console.log(`[ws] Kicking old session: ${existingSession.slice(0, 8)} replaced by ${newSession.slice(0, 8)}`);
 							try {
 								existing.send(JSON.stringify({ type: 'signed_out', reason: 'signed_in_elsewhere' }));
 								existing.close();
 							} catch {}
+						} else {
+							console.log(`[ws] Same session or missing — NOT kicking (existing=${existingSession?.slice(0, 8)} new=${newSession?.slice(0, 8)})`);
 						}
 					}
 					wsClients.set(data.did, ws);

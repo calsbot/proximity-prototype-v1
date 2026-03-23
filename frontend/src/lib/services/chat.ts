@@ -91,7 +91,7 @@ let initialized = false;
 let unsubMessage: (() => void) | null = null;
 const processedServerIds: Set<string> = _g.__chatPersist.processedIds;
 const autoCreatedAt: Map<string, string> = _g.__chatPersist.autoCreatedAt;
-const autoResetGroups: Set<string> = new Set(); // Track groups already auto-reset this session
+const lastServerAcceptedAt: Map<string, string> = new Map(); // Track last server reconnect timestamp we've processed
 const lastReconnectCheck: Map<string, number> = new Map(); // Debounce REST reconnect checks
 const keyDerivedAt: Map<string, number> = new Map(); // Track when keys were last derived
 
@@ -321,24 +321,12 @@ export async function initChat(): Promise<void> {
 			}));
 		}
 		if (data.type === 'dm_accepted') {
+			// dm_accepted is sent to the reconnect INITIATOR who already cleared keys in handleReconnect.
+			// NEVER clear keys here — it breaks first-time DMs and double-resets reconnects.
 			unmarkConversationLeft(data.groupId);
 			unmarkConversationPeerLeft(data.groupId);
 			markDmAccepted(data.groupId);
-			// Only clear keys if not already recently reset (prevents double-reset from REST + WS)
-			const recentReset = keyDerivedAt.get(data.groupId);
-			if (recentReset && Date.now() - recentReset < 30000) {
-				console.log(`[chat] DM accepted — skipping key clear (already reset ${Date.now() - recentReset}ms ago):`, data.groupId.slice(0, 8));
-			} else {
-				const prevConvo = get(conversationsStore).find(c => c.groupId === data.groupId);
-				const prevKeys = prevConvo?.keys ? deserializeKeys(prevConvo.keys) : null;
-				console.log(`[chat] DM accepted — clearing keys: group=${data.groupId.slice(0, 8)} hasKeys=${!!prevKeys} sendCounter=${prevKeys?.sendCounter} recvCounter=${prevKeys?.recvCounter}`);
-				conversationsStore.update(convos =>
-					convos.map(c => c.groupId !== data.groupId ? c : { ...c, keys: null, messages: [] })
-				);
-				resetSealedSender(data.groupId);
-				processedServerIds.clear();
-				keyDerivedAt.set(data.groupId, Date.now());
-			}
+			console.log(`[chat] DM accepted — marked accepted (no key clear): group=${data.groupId.slice(0, 8)}`);
 			window.dispatchEvent(new CustomEvent('dm-accepted', {
 				detail: { groupId: data.groupId }
 			}));
@@ -357,7 +345,7 @@ export async function initChat(): Promise<void> {
 					console.log('[chat] DM reconnected — skipping key clear (already reset recently):', data.groupId.slice(0, 8));
 				} else {
 					conversationsStore.update(convos =>
-						convos.map(c => c.groupId !== data.groupId ? c : { ...c, keys: null, messages: [] })
+						convos.map(c => c.groupId !== data.groupId ? c : { ...c, keys: null })
 					);
 					resetSealedSender(data.groupId);
 					processedServerIds.clear();
@@ -1434,23 +1422,22 @@ async function handleIncomingMessage(data: {
 		console.log(`[chat] Decrypted OK: "${plaintext.slice(0, 50)}"`);
 	} catch (e) {
 		// For DMs: check with server if a reconnect happened that we missed
-		if (!convo.isGroup && convo.keys && data.dhPublicKey && !autoResetGroups.has(data.groupId)) {
+		if (!convo.isGroup && convo.keys && data.dhPublicKey) {
 			const now = Date.now();
 			const lastCheck = lastReconnectCheck.get(data.groupId) ?? 0;
-			const derived = keyDerivedAt.get(data.groupId) ?? 0;
-			// Debounce: only check server every 30s
-			if (now - lastCheck > 30000) {
+			// Debounce: only check server every 10s per group
+			if (now - lastCheck > 10000) {
 				lastReconnectCheck.set(data.groupId, now);
 				try {
 					const BASE = import.meta.env.VITE_API_URL || '';
 					const resp = await fetch(`${BASE}/invitations/dm-accepted?groupId=${data.groupId}`);
 					const { lastAcceptedAt } = await resp.json();
 					if (lastAcceptedAt) {
-						const acceptedTime = new Date(lastAcceptedAt).getTime();
-						// If server says reconnect happened after our last key derivation, reset
-						if (acceptedTime > derived) {
-							console.log(`[chat] Server confirms reconnect for ${data.groupId.slice(0, 8)} at ${lastAcceptedAt} — resetting keys`);
-							autoResetGroups.add(data.groupId);
+						const prevAccepted = lastServerAcceptedAt.get(data.groupId);
+						// Reset if server reports a reconnect we haven't processed yet
+						if (lastAcceptedAt !== prevAccepted) {
+							console.log(`[chat] Server confirms reconnect for ${data.groupId.slice(0, 8)} at ${lastAcceptedAt} (prev=${prevAccepted ?? 'none'}) — resetting keys`);
+							lastServerAcceptedAt.set(data.groupId, lastAcceptedAt);
 							const peerDid = convo.peerDid!;
 							const profile = await getProfile(peerDid);
 							if (profile.boxPublicKey) {
@@ -1461,10 +1448,10 @@ async function handleIncomingMessage(data: {
 									decodeBase64(profile.boxPublicKey),
 									peerDid
 								);
-								conversationsStore.update(cs => cs.map(c =>
-									c.groupId === data.groupId ? { ...c, keys: null, messages: [] } : c
+								// Only clear keys, NOT messages — messages are already-decrypted plaintext
+							conversationsStore.update(cs => cs.map(c =>
+									c.groupId === data.groupId ? { ...c, keys: null } : c
 								));
-								processedServerIds.clear();
 								updateConversationKeys(data.groupId, freshKeys);
 								keyDerivedAt.set(data.groupId, Date.now());
 								console.log(`[chat] REST-based key reset for ${data.groupId.slice(0, 8)} — will retry on next poll`);

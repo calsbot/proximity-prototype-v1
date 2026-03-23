@@ -13,7 +13,8 @@ let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let myDid: string | null = null;
-let signedOut = false; // Prevents reconnection after being kicked by another device
+// Persisted in sessionStorage so it survives page navigation (but not tab close)
+let signedOut = typeof sessionStorage !== 'undefined' && sessionStorage.getItem('proximity-signed-out') === '1';
 const handlers: Set<MessageHandler> = new Set();
 
 // Browser session ID — shared across tabs via localStorage, unique per browser/device
@@ -123,7 +124,8 @@ export function connect(did: string): void {
 			// Handle sign-out kick from server (another device signed in with same identity)
 			if (data.type === 'signed_out') {
 				console.log('[ws] Signed out: another device signed in with this identity');
-				signedOut = true; // Prevent auto-reconnect
+				signedOut = true;
+				try { sessionStorage.setItem('proximity-signed-out', '1'); } catch {}
 				disconnect();
 				window.dispatchEvent(new CustomEvent('signed-out-elsewhere'));
 				return;
