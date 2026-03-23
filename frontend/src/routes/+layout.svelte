@@ -65,13 +65,9 @@
 		initIdentitySync();
 
 		// Listen for sign-out kick from server (another device signed in with same identity)
-		window.addEventListener('signed-out-elsewhere', async () => {
-			const { clearIdentityFromStorage } = await import('$lib/crypto/identity');
-			await clearIdentityFromStorage();
-			sessionStorage.clear();
-			identityStore.set({ identity: null, loading: false, error: null });
-			alert('You were signed out because your identity was used on another device.');
-			window.location.href = '/setup';
+		// Don't clear identity — just stop WS and show alert. User can refresh to reclaim session.
+		window.addEventListener('signed-out-elsewhere', () => {
+			alert('Your session was taken over by another device. Refresh to reclaim it.');
 		});
 
 		try {

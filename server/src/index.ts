@@ -441,16 +441,22 @@ export default {
 				const data = JSON.parse(message);
 
 				if (data.type === 'register') {
-					// Kick existing connection for this DID (single-session enforcement)
+					// Only kick if a DIFFERENT browser/device connects (different browserSession).
+					// Same browser tabs share localStorage so they have the same session ID.
 					const existing = wsClients.get(data.did);
 					if (existing && existing !== ws) {
-						try {
-							existing.send(JSON.stringify({ type: 'signed_out', reason: 'signed_in_elsewhere' }));
-							existing.close();
-						} catch {}
+						const existingSession = (existing as any).browserSession;
+						const newSession = data.browserSession;
+						if (existingSession && newSession && existingSession !== newSession) {
+							try {
+								existing.send(JSON.stringify({ type: 'signed_out', reason: 'signed_in_elsewhere' }));
+								existing.close();
+							} catch {}
+						}
 					}
 					wsClients.set(data.did, ws);
 					(ws as any).did = data.did;
+					(ws as any).browserSession = data.browserSession;
 					touchLastSeen(data.did);
 					ws.send(JSON.stringify({ type: 'registered', did: data.did }));
 					return;

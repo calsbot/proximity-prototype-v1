@@ -16,6 +16,17 @@ let myDid: string | null = null;
 let signedOut = false; // Prevents reconnection after being kicked by another device
 const handlers: Set<MessageHandler> = new Set();
 
+// Browser session ID — shared across tabs via localStorage, unique per browser/device
+function getBrowserSessionId(): string {
+	const KEY = 'proximity-browser-session';
+	let id = localStorage.getItem(KEY);
+	if (!id) {
+		id = crypto.randomUUID();
+		localStorage.setItem(KEY, id);
+	}
+	return id;
+}
+
 // --- Activity tracking ---
 // Tracks whether the user is actually present (tab visible + recent interaction).
 // Heartbeats only update lastSeen on the server when the user is active.
@@ -72,7 +83,7 @@ export function connect(did: string): void {
 
 	if (ws && ws.readyState === WebSocket.OPEN) {
 		// Already connected, just re-register
-		ws.send(JSON.stringify({ type: 'register', did }));
+		ws.send(JSON.stringify({ type: 'register', did, browserSession: getBrowserSessionId() }));
 		myDid = did;
 		return;
 	}
@@ -91,7 +102,7 @@ export function connect(did: string): void {
 	ws.onopen = () => {
 		wsStatus.set('connected');
 		if (myDid) {
-			ws!.send(JSON.stringify({ type: 'register', did: myDid }));
+			ws!.send(JSON.stringify({ type: 'register', did: myDid, browserSession: getBrowserSessionId() }));
 		}
 		if (reconnectTimer) {
 			clearTimeout(reconnectTimer);
