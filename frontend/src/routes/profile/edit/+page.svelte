@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { identityStore } from '$lib/stores/identity';
-	import { locationStore, requestLocation } from '$lib/stores/location';
+	import { locationStore, refreshLocationIfGranted } from '$lib/stores/location';
 	import { updateProfile, getProfile, uploadMedia, getMedia, getMediaBlob, listBlocks, unblockUser, subscribeNewsletter, getPopularTags, BASE } from '$lib/api';
 	import { encryptMedia, decryptMedia, fileToUint8Array, bytesToObjectUrl } from '$lib/crypto/media';
 	import { loadIdentityFromStorage, downloadIdentityBackup, clearIdentityFromStorage } from '$lib/crypto/identity';
@@ -104,10 +104,7 @@
 
 			// Refresh location if permission already granted
 			try {
-				const perm = await navigator.permissions.query({ name: 'geolocation' });
-				if (perm.state === 'granted' && !location.geohash) {
-					await requestLocation();
-				}
+				await refreshLocationIfGranted();
 			} catch {}
 		})();
 	});

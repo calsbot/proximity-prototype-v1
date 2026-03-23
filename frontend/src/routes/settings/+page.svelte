@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { identityStore } from '$lib/stores/identity';
-	import { locationStore, requestLocation } from '$lib/stores/location';
+	import { locationStore, refreshLocationIfGranted } from '$lib/stores/location';
 	import { listBlocks, unblockUser, getFlagStatus, submitAppeal } from '$lib/api';
 	import { wsStatus } from '$lib/services/websocket';
 	import { loadIdentityFromStorage, downloadIdentityBackup } from '$lib/crypto/identity';
@@ -34,10 +34,7 @@
 		// If location store is stale (e.g. after crash), check actual browser permission
 		// and refresh if already granted
 		try {
-			const perm = await navigator.permissions.query({ name: 'geolocation' });
-			if (perm.state === 'granted' && !location.geohash) {
-				await requestLocation();
-			}
+			await refreshLocationIfGranted();
 		} catch {}
 	});
 

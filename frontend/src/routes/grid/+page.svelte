@@ -15,6 +15,7 @@
 	import ProximityMap from '$lib/components/ProximityMap.svelte';
 
 	let viewMode = $state<'grid' | 'map'>('grid');
+	let locationDebugLog = $state<string[]>([]);
 
 	interface NearbyProfile {
 		did: string;
@@ -182,14 +183,26 @@
 	async function enableLocation() {
 		loading = true;
 		locationError = false;
+		locationDebugLog = [];
+
+		// Intercept console.log for [location] messages
+		const origLog = console.log;
+		console.log = (...args: any[]) => {
+			origLog(...args);
+			const msg = args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ');
+			if (msg.includes('[location]')) locationDebugLog = [...locationDebugLog, msg.replace('[location] ', '')];
+		};
 
 		try {
 			await requestLocation();
-		} catch {
+		} catch (e) {
+			locationDebugLog = [...locationDebugLog, `catch: ${e}`];
 			locationError = true;
 			loading = false;
+			console.log = origLog;
 			return;
 		}
+		console.log = origLog;
 
 		const loc = get(locationStore);
 
@@ -596,12 +609,20 @@
 			<div class="empty">
 				{#if $locationStore.permission === 'denied'}
 					<p>location permission blocked</p>
-					<p class="prompt-detail">open your device settings, find this browser, and enable location access.</p>
+					<p class="prompt-detail">go to your browser's site settings for meetmarket.io and set location to "allow", then tap try again.</p>
 				{:else}
 					<p>couldn't get your location</p>
-					<p class="prompt-detail">make sure location services are turned on in your device settings.</p>
+					<p class="prompt-detail">if you see a location icon in the address bar, tap it and allow access. otherwise check that location services are on in your device settings.</p>
 				{/if}
 				<button onclick={enableLocation}>try again</button>
+				<p class="prompt-detail" style="opacity:0.4;font-size:11px;margin-top:8px">perm={$locationStore.permission} err={$locationStore.error} approx={$locationStore.approximate} geo={$locationStore.geohash ? 'yes' : 'no'}</p>
+				{#if locationDebugLog.length > 0}
+					<div style="opacity:0.4;font-size:10px;margin-top:4px;text-align:left;max-width:300px;word-break:break-all">
+						{#each locationDebugLog as line}
+							<p style="margin:2px 0">{line}</p>
+						{/each}
+					</div>
+				{/if}
 			</div>
 		{:else if isMapActive}
 			{@const loc = $locationStore}

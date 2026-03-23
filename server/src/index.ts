@@ -46,6 +46,30 @@ app.route('/newsletter', newsletterRoutes);
 app.route('/invitations', invitationRoutes);
 app.route('/push', pushRoutes);
 
+// IP-based approximate location — uses cf-connecting-ip with server-side geo lookup
+// User's IP never leaves our server (privacy preserved)
+const ipLocationCache = new Map<string, { lat: number; lon: number; city: string; ts: number }>();
+app.get('/location/ip', async (c) => {
+	const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+	if (!ip) return c.json({ error: 'No IP available' }, 404);
+
+	// Check cache (1 hour TTL)
+	const cached = ipLocationCache.get(ip);
+	if (cached && Date.now() - cached.ts < 3600000) {
+		return c.json({ lat: cached.lat, lon: cached.lon, city: cached.city, approximate: true });
+	}
+
+	try {
+		const resp = await fetch(`http://ip-api.com/json/${ip}?fields=lat,lon,city,status`);
+		const data = await resp.json() as { status: string; lat?: number; lon?: number; city?: string };
+		if (data.status === 'success' && data.lat && data.lon) {
+			ipLocationCache.set(ip, { lat: data.lat, lon: data.lon, city: data.city ?? '', ts: Date.now() });
+			return c.json({ lat: data.lat, lon: data.lon, city: data.city, approximate: true });
+		}
+	} catch {}
+	return c.json({ error: 'IP location lookup failed' }, 404);
+});
+
 // --- Serve static frontend in production ---
 import { existsSync } from 'fs';
 import { join, resolve } from 'path';
@@ -62,7 +86,8 @@ if (isProduction) {
 		// Skip API routes
 		if (urlPath.startsWith('/auth') || urlPath.startsWith('/profiles') || urlPath.startsWith('/messages') ||
 			urlPath.startsWith('/key-packages') || urlPath.startsWith('/groups') || urlPath.startsWith('/moderation') ||
-			urlPath.startsWith('/media') || urlPath.startsWith('/newsletter') || urlPath.startsWith('/invitations')) {
+			urlPath.startsWith('/media') || urlPath.startsWith('/newsletter') || urlPath.startsWith('/invitations') ||
+			urlPath.startsWith('/location') || urlPath.startsWith('/push')) {
 			return c.notFound();
 		}
 

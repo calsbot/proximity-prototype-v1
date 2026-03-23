@@ -10,7 +10,7 @@
 	import { createSignedFlag, type FlagPayload } from '$lib/crypto/moderation';
 	import { getDecryptedAvatarUrl } from '$lib/services/avatar';
 	import { decryptProfileFields } from '$lib/crypto/profile';
-	import { locationStore, requestLocation } from '$lib/stores/location';
+	import { locationStore, refreshLocationIfGranted } from '$lib/stores/location';
 	import ProfileExpandView from '$lib/components/ProfileExpandView.svelte';
 	import { center as geohashCenter, distanceMeters } from '$lib/geo/geohash';
 	import MediaViewer from '$lib/components/MediaViewer.svelte';
@@ -1174,9 +1174,9 @@
 		if (mapLoaded || mapLoading) return;
 		mapLoading = true;
 
-		// Request location if not available
+		// Refresh location if permission already granted (no popup — safe for mount)
 		if (!location.lat || !location.lon) {
-			try { await requestLocation(); } catch {}
+			try { await refreshLocationIfGranted(); } catch {}
 		}
 
 		try {
