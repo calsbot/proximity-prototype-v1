@@ -7,6 +7,7 @@ interface LocationState {
 	geohash: string | null;
 	queryCells: string[]; // real + decoys, shuffled
 	permission: 'prompt' | 'granted' | 'denied';
+	error: 'none' | 'unavailable' | 'timeout'; // environment errors (not permission)
 	precision: number;
 }
 
@@ -16,15 +17,22 @@ export const locationStore = writable<LocationState>({
 	geohash: null,
 	queryCells: [],
 	permission: 'prompt',
+	error: 'none',
 	precision: 6 // ~1.2km cells
 });
 
 export const hasLocation = derived(locationStore, ($s) => $s.geohash !== null);
 
+let watchId: number | null = null;
+
 /**
  * Request geolocation and compute geohash + decoy cells.
- * Includes a safety timeout — Chrome may silently block getCurrentPosition
- * (no callback fired) when permission was previously denied or on insecure origins.
+ * Strategy:
+ *  1. Quick high-accuracy attempt (3s) — works if GPS is warm
+ *  2. Fall back to low-accuracy (cell/wifi, cached OK) — fast on most devices
+ *  3. Start watchPosition as a background listener for when GPS warms up
+ * POSITION_UNAVAILABLE and TIMEOUT are treated as environment problems,
+ * NOT permission denial — shows OS-level guidance instead.
  */
 export async function requestLocation(precision: number = 6): Promise<void> {
 	if (!navigator.geolocation) {
@@ -45,73 +53,92 @@ export async function requestLocation(precision: number = 6): Promise<void> {
 		}
 	}
 
+	// Clear previous error
+	locationStore.update((s) => ({ ...s, error: 'none' }));
+
+	const setLocation = (pos: GeolocationPosition) => {
+		const { latitude, longitude } = pos.coords;
+		const hash = encode(latitude, longitude, precision);
+		const cells = generateDecoyCells(hash, 11);
+		locationStore.set({
+			lat: latitude, lon: longitude, geohash: hash,
+			queryCells: cells, permission: 'granted', error: 'none', precision
+		});
+	};
+
 	return new Promise((resolve) => {
 		let resolved = false;
 		const done = () => { if (!resolved) { resolved = true; resolve(); } };
 
-		// Safety timeout — if getCurrentPosition never fires a callback
-		// (can happen when browser extensions like MetaMask interfere with geolocation)
+		// Safety timeout — if nothing fires at all (browser extension interference etc)
 		const safetyTimer = setTimeout(() => {
-			locationStore.update((s) => ({ ...s, permission: 'denied' }));
+			locationStore.update((s) => ({ ...s, permission: 'granted', error: 'timeout' }));
+			startWatch(precision, setLocation);
 			done();
-		}, 12000);
+		}, 20000);
 
+		// Attempt 1: quick high-accuracy (GPS warm? great)
 		navigator.geolocation.getCurrentPosition(
 			(pos) => {
 				clearTimeout(safetyTimer);
-				const { latitude, longitude } = pos.coords;
-				const hash = encode(latitude, longitude, precision);
-				const cells = generateDecoyCells(hash, 11);
-
-				locationStore.set({
-					lat: latitude,
-					lon: longitude,
-					geohash: hash,
-					queryCells: cells,
-					permission: 'granted',
-					precision
-				});
+				setLocation(pos);
+				startWatch(precision, setLocation);
 				done();
 			},
 			(err) => {
-				clearTimeout(safetyTimer);
-				// PERMISSION_DENIED=1, POSITION_UNAVAILABLE=2, TIMEOUT=3
 				if (err.code === 1) {
+					// PERMISSION_DENIED — real denial
+					clearTimeout(safetyTimer);
 					locationStore.update((s) => ({ ...s, permission: 'denied' }));
 					done();
-				} else {
-					// position unavailable or timeout — retry once without high accuracy
-					const retryTimer = setTimeout(() => {
-						locationStore.update((s) => ({ ...s, permission: 'denied' }));
-						done();
-					}, 17000);
-
-					navigator.geolocation.getCurrentPosition(
-						(pos) => {
-							clearTimeout(retryTimer);
-							const { latitude, longitude } = pos.coords;
-							const hash = encode(latitude, longitude, precision);
-							const cells = generateDecoyCells(hash, 11);
-							locationStore.set({
-								lat: latitude,
-								lon: longitude,
-								geohash: hash,
-								queryCells: cells,
-								permission: 'granted',
-								precision
-							});
-							done();
-						},
-						() => {
-							clearTimeout(retryTimer);
-							locationStore.update((s) => ({ ...s, permission: 'denied' }));
-							done();
-						},
-						{ enableHighAccuracy: false, timeout: 15000 }
-					);
+					return;
 				}
+				// GPS not ready — try low accuracy (cell/wifi), accept cached up to 10 min
+				navigator.geolocation.getCurrentPosition(
+					(pos) => {
+						clearTimeout(safetyTimer);
+						setLocation(pos);
+						startWatch(precision, setLocation);
+						done();
+					},
+					(err2) => {
+						clearTimeout(safetyTimer);
+						if (err2.code === 1) {
+							locationStore.update((s) => ({ ...s, permission: 'denied' }));
+						} else {
+							// Environment problem — permission is fine, OS/GPS is the issue
+							locationStore.update((s) => ({
+								...s,
+								permission: 'granted',
+								error: err2.code === 2 ? 'unavailable' : 'timeout'
+							}));
+							// Start watching — GPS may warm up shortly
+							startWatch(precision, setLocation);
+						}
+						done();
+					},
+					{ enableHighAccuracy: false, timeout: 12000, maximumAge: 600000 }
+				);
 			},
-			{ enableHighAccuracy: true, timeout: 10000 }
+			{ enableHighAccuracy: true, timeout: 3000 }
 		);
 	});
+}
+
+/** Start a background watcher that updates location as GPS warms up */
+function startWatch(precision: number, setLocation: (pos: GeolocationPosition) => void) {
+	if (watchId !== null) return;
+	watchId = navigator.geolocation.watchPosition(
+		(pos) => setLocation(pos),
+		() => {}, // ignore watch errors silently
+		{ enableHighAccuracy: true, maximumAge: 30000 }
+	);
+}
+
+/** Stop the background watcher (call on page cleanup if needed) */
+export function stopWatch() {
+	if (watchId !== null) {
+		navigator.geolocation.clearWatch(watchId);
+		watchId = null;
+	}
 }

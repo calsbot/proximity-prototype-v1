@@ -193,7 +193,13 @@
 
 		const loc = get(locationStore);
 
-		if (loc.permission === 'denied' || !loc.queryCells.length) {
+		if (loc.permission === 'denied') {
+			locationError = true;
+			loading = false;
+			return;
+		}
+
+		if (loc.error !== 'none' || !loc.queryCells.length) {
 			locationError = true;
 			loading = false;
 			return;
@@ -588,8 +594,13 @@
 			<p class="status">scanning...</p>
 		{:else if locationError}
 			<div class="empty">
-				<p>couldn't access your location</p>
-				<p class="prompt-detail">make sure location is enabled in your device and browser settings.</p>
+				{#if $locationStore.permission === 'denied'}
+					<p>location permission blocked</p>
+					<p class="prompt-detail">open your device settings, find this browser, and enable location access.</p>
+				{:else}
+					<p>couldn't get your location</p>
+					<p class="prompt-detail">make sure location services are turned on in your device settings.</p>
+				{/if}
 				<button onclick={enableLocation}>try again</button>
 			</div>
 		{:else if isMapActive}
