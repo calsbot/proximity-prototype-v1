@@ -8,7 +8,7 @@ export const newsletterRoutes = new Hono();
  * If Listmonk is not configured or fails, logs the error but doesn't block signup.
  */
 newsletterRoutes.post('/subscribe', async (c) => {
-	const { email, name } = await c.req.json<{ email: string; name: string }>();
+	const { email, name, did } = await c.req.json<{ email: string; name: string; did?: string }>();
 
 	if (!email) {
 		return c.json({ error: 'email required' }, 400);
@@ -31,7 +31,7 @@ newsletterRoutes.post('/subscribe', async (c) => {
 				name: email.split('@')[0],
 				status: 'enabled',
 				lists: [3],
-				attribs: { consent: 'checkbox_opt_in', consent_at: new Date().toISOString() }
+				attribs: { consent: 'checkbox_opt_in', consent_at: new Date().toISOString(), ...(did ? { did } : {}) }
 			})
 		});
 

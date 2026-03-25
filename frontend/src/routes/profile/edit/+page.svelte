@@ -331,8 +331,8 @@
 					<input type="file" accept="image/*" onchange={handleFileSelect} hidden />
 					{uploading ? 'uploading...' : 'upload photo'}
 				</label>
-				<p class="text-caption">your photo is encrypted locally before upload</p>
-			</div>
+				<p class="text-caption" style="margin-top: 8px;">profiles (pic, display name, age, bio, tags) are not encrypted. be careful sharing sensitive information.</p>
+				</div>
 
 			<div class="fields">
 				<label>

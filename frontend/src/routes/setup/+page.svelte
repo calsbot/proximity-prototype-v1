@@ -47,7 +47,7 @@
 				identityStore.set({ identity: existing, loading: false, error: null });
 				broadcastIdentityChange();
 				if (wantsUpdates && email.trim()) {
-					subscribeNewsletter(email.trim(), displayName.trim()).catch(() => {});
+					subscribeNewsletter(email.trim(), displayName.trim(), existing?.did ?? identity?.did).catch(() => {});
 				}
 				const params = new URLSearchParams(window.location.search);
 				const redirect = params.get('return') ?? params.get('redirect');
@@ -70,7 +70,7 @@
 			broadcastIdentityChange();
 
 			if (wantsUpdates && email.trim()) {
-				subscribeNewsletter(email.trim(), displayName.trim()).catch(() => {});
+				subscribeNewsletter(email.trim(), displayName.trim(), existing?.did ?? identity?.did).catch(() => {});
 			}
 
 			const params = new URLSearchParams(window.location.search);
@@ -158,10 +158,11 @@
 			<button class="btn-primary" type="submit" disabled={creating}>
 				{creating ? 'generating keys...' : 'enter'}
 			</button>
+			<p class="text-caption" style="margin-top: 12px;">this is a prototype. be careful sharing sensitive information.</p>
 		</form>
 
 		<div class="warning-box">
-			<p class="text-caption">Your identity is stored only on this device and can't be recovered. Clearing browser data or switching browsers will erase it. Back it up from your&nbsp;profile.</p>
+			<p class="text-caption">Your identity is stored only on this device and can't be recovered. Clearing browser data or switching browsers will erase it permanently. If you opened this link from a social media app, re-open in your default browser. You can back up your identity in your profile&nbsp;settings.</p>
 		</div>
 
 		<button class="expand-toggle" onclick={() => showDataInfo = !showDataInfo}>
@@ -171,8 +172,7 @@
 			<div class="data-info">
 				<p class="text-caption">DMs are encrypted end-to-end using a double ratchet protocol (X25519 + XSalsa20-Poly1305). Every message generates a fresh key, so compromising one message doesn't expose any others. Except for the first message, the server delivers messages without knowing who sent them (sealed&nbsp;sender).</p>
 				<p class="text-caption">Group messages are encrypted with sender keys (nacl.secretbox) — only group members hold the keys to decrypt. The server relays ciphertext it can't&nbsp;read.</p>
-				<p class="text-caption">Photos are encrypted on your device before upload. The server stores an opaque blob it can never&nbsp;decrypt.</p>
-				<p class="text-caption">Profiles (bio, age, tags) are encrypted per-user. Usernames are currently visible to the server for nearby&nbsp;discovery.</p>
+			<p class="text-caption">Usernames and profiles (bio, age, tags) are <em>not</em> currently encrypted and visible to the server for nearby&nbsp;discovery.</p>
 				<p class="text-caption">Location is never sent to the server. Your device mixes your real position with decoy positions (geohash k-anonymity), so the server processes multiple possible locations and can't distinguish which one is&nbsp;yours.</p>
 			</div>
 		{/if}
@@ -244,6 +244,7 @@
 		border: 1px solid var(--border);
 		border-radius: var(--radius);
 		background: var(--bg-surface);
+		text-align: left;
 	}
 	.warning-title {
 		font-size: 14px;

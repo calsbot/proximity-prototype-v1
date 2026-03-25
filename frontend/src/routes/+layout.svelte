@@ -10,7 +10,7 @@
 	import { identityStore, initIdentitySync, broadcastIdentityChange, cacheIdentityInSession, restoreIdentityFromSession, requestIdentityFromTabs } from '$lib/stores/identity';
 	import { conversationsStore } from '$lib/stores/conversations';
 	import { requestCountStore } from '$lib/stores/requestCount';
-	import { register, getProfile, getFlagStatus, getDMInvitations, listPendingInvites, listMyAdminJoinRequests } from '$lib/api';
+	import { register, getProfile, getFlagStatus, getDMInvitations, listPendingInvites, listMyAdminJoinRequests, subscribeNewsletter } from '$lib/api';
 	import { initChat } from '$lib/services/chat';
 	import { initNotifications } from '$lib/services/notifications';
 	import { wsStatus } from '$lib/services/websocket';
@@ -217,9 +217,62 @@
 			return true;
 		}
 	}
+
+	// --- Email subscribe bar (always visible) ---
+	let barEmail = $state('');
+	let barOptIn = $state(false);
+	let barSubscribing = $state(false);
+	let barSubscribed = $state(false);
+	let barSuccess = $state(false);
+
+	async function handleBarSubscribe() {
+		if (!barEmail.trim() || !barOptIn) return;
+		barSubscribing = true;
+		try {
+			const did = $identityStore.identity?.did;
+			await subscribeNewsletter(barEmail.trim(), 'User', did);
+			barSuccess = true;
+			setTimeout(() => { barSubscribed = true; }, 2000);
+		} catch {}
+		barSubscribing = false;
+	}
+
+	// --- Email subscribe popup (after delay) ---
+	let showEmailPopup = $state(false);
+	let popupEmail = $state('');
+	let popupSubscribing = $state(false);
+	let popupSubscribed = $state(false);
+	const POPUP_DISMISSED_KEY = 'email-popup-dismissed';
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		if (localStorage.getItem(POPUP_DISMISSED_KEY)) return;
+		if (!$identityStore.identity) return;
+		if (barSubscribed) return;
+		const timer = setTimeout(() => { showEmailPopup = true; }, 60000);
+		return () => clearTimeout(timer);
+	});
+
+	function dismissPopup() {
+		showEmailPopup = false;
+		localStorage.setItem(POPUP_DISMISSED_KEY, '1');
+	}
+
+	async function handlePopupSubscribe() {
+		if (!popupEmail.trim()) return;
+		popupSubscribing = true;
+		try {
+			const did = $identityStore.identity?.did;
+			await subscribeNewsletter(popupEmail.trim(), 'User', did);
+			popupSubscribed = true;
+			showEmailPopup = false;
+			setTimeout(() => { popupDismissed = true; localStorage.setItem(POPUP_DISMISSED_KEY, '1'); }, 2000);
+		} catch {}
+		popupSubscribing = false;
+	}
 </script>
 
-<div class="app" class:has-nav={showNav}>
+<div class="app" class:has-nav={showNav} class:has-email-bar={showNav && !barSubscribed}>
 	{#if showOffline}
 		<div class="offline-banner">connecting to server...</div>
 	{/if}
@@ -241,6 +294,28 @@
 			{@render children()}
 		{/if}
 	</main>
+	{#if showNav && !barSubscribed}
+		<div class="email-bar">
+			{#if barSuccess}
+				<span class="email-bar-done">subscribed</span>
+			{:else}
+				<input
+					type="email"
+					class="eb-input"
+					bind:value={barEmail}
+					placeholder="email"
+					onkeydown={(e) => { if (e.key === 'Enter' && barOptIn && barEmail.trim()) handleBarSubscribe(); }}
+				/>
+				<button class="eb-btn" onclick={handleBarSubscribe} disabled={barSubscribing || !barEmail.trim() || !barOptIn}>
+					{barSubscribing ? '...' : 'subscribe'}
+				</button>
+				<label class="eb-label">
+					<input type="checkbox" class="eb-check" bind:checked={barOptIn} />
+					<span class="eb-text">project updates</span>
+				</label>
+			{/if}
+		</div>
+	{/if}
 	{#if showNav}
 		<nav class="bottom-nav">
 			<a href="/grid" class="nav-item" class:active={activeNav === 'grid'}>
@@ -260,6 +335,31 @@
 	{/if}
 </div>
 
+{#if showEmailPopup}
+	<div class="popup-overlay">
+		<div class="popup-card" onclick={(e) => e.stopPropagation()}>
+			<button class="popup-close" onclick={dismissPopup}>&times;</button>
+			{#if popupSubscribed}
+				<div class="popup-success">subscribed!</div>
+			{:else}
+				<div class="popup-title">enjoying the app?</div>
+				<div class="popup-subtitle">subscribe to project updates in case you lose your identity</div>
+				<input
+					type="email"
+					class="popup-email"
+					bind:value={popupEmail}
+					placeholder="you@example.com"
+					onkeydown={(e) => { if (e.key === 'Enter') handlePopupSubscribe(); }}
+				/>
+				<button class="popup-btn" onclick={handlePopupSubscribe} disabled={popupSubscribing || !popupEmail.trim()}>
+					{popupSubscribing ? 'subscribing...' : 'subscribe'}
+				</button>
+				<button class="popup-dismiss" onclick={dismissPopup}>no thanks</button>
+			{/if}
+		</div>
+	</div>
+{/if}
+
 <style>
 	.app {
 		display: flex;
@@ -275,6 +375,10 @@
 	}
 	.app.has-nav {
 		padding-bottom: calc(var(--nav-height) + var(--safe-bottom) + 8px);
+	}
+	.app.has-email-bar {
+		--email-bar-height: var(--nav-height);
+		padding-bottom: calc(var(--nav-height) * 2 + var(--safe-bottom) + 8px);
 	}
 	main {
 		flex: 1;
@@ -396,5 +500,230 @@
 	.status {
 		color: var(--text-muted);
 		font-size: 14px;
+	}
+
+	/* Email subscribe bar */
+	.email-bar {
+		position: fixed;
+		bottom: calc(var(--nav-height) + var(--safe-bottom));
+		left: 50%;
+		transform: translateX(-50%);
+		width: 100%;
+		max-width: 600px;
+		background: var(--bg, #0c0c0c);
+		border-top: 1px solid var(--border, #333);
+		height: var(--nav-height);
+		display: flex;
+		align-items: center;
+		padding: 0 16px;
+		box-sizing: border-box;
+		gap: 8px;
+		z-index: 99;
+	}
+	.eb-input {
+		flex: 1;
+		min-width: 0;
+		height: 28px;
+		padding: 0 2px;
+		border: none;
+		border-bottom: 1px solid var(--border, #333);
+		border-radius: 0;
+		background: transparent;
+		color: var(--text-primary, #e0e0e0);
+		font-family: var(--font-mono, monospace);
+		font-size: 12px;
+		box-sizing: border-box;
+		outline: none;
+		transition: border-color 150ms;
+	}
+	.eb-input:focus {
+		border-bottom-color: var(--text-primary, #e0e0e0);
+	}
+	.eb-input::placeholder {
+		color: var(--text-muted, #555);
+		font-family: var(--font-mono, monospace);
+	}
+	.eb-label {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		gap: 6px;
+		cursor: pointer;
+		flex-shrink: 0;
+		min-width: 0;
+	}
+	.eb-check {
+		-webkit-appearance: none;
+		appearance: none;
+		width: 14px;
+		height: 14px;
+		min-width: 14px;
+		min-height: 14px;
+		max-width: 14px;
+		max-height: 14px;
+		border: 1px solid var(--text-muted, #888);
+		border-radius: 0;
+		background: transparent;
+		cursor: pointer;
+		position: relative;
+		flex-shrink: 0;
+		margin: 0;
+		padding: 0;
+	}
+	.eb-check:checked::after {
+		content: '\2713';
+		position: absolute;
+		top: 50%;
+		left: 50%;
+		transform: translate(-50%, -50%);
+		font-size: 10px;
+		color: var(--text-primary, #e0e0e0);
+		line-height: 1;
+	}
+	.eb-text {
+		font-family: var(--font-mono, monospace);
+		font-size: 11px;
+		color: var(--text-muted, #888);
+		letter-spacing: -0.01em;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.eb-btn {
+		flex-shrink: 0;
+		background: transparent;
+		border: 1px solid var(--border, #333);
+		border-radius: 0;
+		padding: 0px 5px;
+		font-family: var(--font-mono, monospace);
+		font-size: 10px;
+		line-height: 1.4;
+		letter-spacing: 0.04em;
+		color: var(--text-muted, #555);
+		cursor: pointer;
+		transition: border-color 150ms, color 150ms;
+	}
+	.eb-btn:not(:disabled) {
+		color: var(--text-primary, #e0e0e0);
+		border-color: var(--text-muted, #888);
+	}
+	.eb-btn:hover:not(:disabled) {
+		border-color: var(--text-primary, #e0e0e0);
+	}
+	.eb-btn:disabled {
+		cursor: default;
+		opacity: 0.4;
+	}
+	.email-bar-done {
+		font-family: var(--font-mono, monospace);
+		font-size: 12px;
+		color: var(--text-muted, #888);
+	}
+
+	/* Email subscribe popup */
+	.popup-overlay {
+		position: fixed;
+		inset: 0;
+		background: rgba(0, 0, 0, 0.6);
+		z-index: 9999;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 24px;
+	}
+	.popup-card {
+		background: var(--bg, #0c0c0c);
+		border: 1px solid var(--border, #333);
+		border-radius: 0;
+		padding: 24px 20px;
+		max-width: 320px;
+		width: 100%;
+		position: relative;
+		text-align: center;
+	}
+	.popup-close {
+		position: absolute;
+		top: 8px;
+		right: 10px;
+		background: none;
+		border: none;
+		color: var(--text-muted, #888);
+		font-family: var(--font-mono, monospace);
+		font-size: 18px;
+		cursor: pointer;
+		padding: 4px 8px;
+	}
+	.popup-title {
+		font-family: var(--font-mono, monospace);
+		font-size: 14px;
+		font-weight: 400;
+		color: var(--text-primary, #e0e0e0);
+		margin-bottom: 6px;
+	}
+	.popup-subtitle {
+		font-family: var(--font-mono, monospace);
+		font-size: 12px;
+		color: var(--text-muted, #888);
+		margin-bottom: 16px;
+		line-height: 1.5;
+	}
+	.popup-email {
+		width: 100%;
+		padding: 0 2px;
+		height: 28px;
+		border: none;
+		border-bottom: 1px solid var(--border, #333);
+		border-radius: 0;
+		background: transparent;
+		color: var(--text-primary, #e0e0e0);
+		font-family: var(--font-mono, monospace);
+		font-size: 12px;
+		margin-bottom: 16px;
+		box-sizing: border-box;
+		outline: none;
+		transition: border-color 150ms;
+	}
+	.popup-email:focus {
+		border-bottom-color: var(--text-primary, #e0e0e0);
+	}
+	.popup-email::placeholder {
+		color: var(--text-muted, #555);
+		font-family: var(--font-mono, monospace);
+	}
+	.popup-btn {
+		width: 100%;
+		padding: 6px;
+		background: transparent;
+		color: var(--text-muted, #888);
+		border: 1px solid var(--border, #333);
+		border-radius: 0;
+		font-family: var(--font-mono, monospace);
+		font-size: 11px;
+		letter-spacing: 0.04em;
+		cursor: pointer;
+		margin-bottom: 10px;
+		transition: border-color 150ms, color 150ms;
+	}
+	.popup-btn:hover:not(:disabled) {
+		border-color: var(--text-primary, #e0e0e0);
+		color: var(--text-primary, #e0e0e0);
+	}
+	.popup-btn:disabled {
+		opacity: 0.4;
+	}
+	.popup-dismiss {
+		background: none;
+		border: none;
+		color: var(--text-muted, #555);
+		font-family: var(--font-mono, monospace);
+		font-size: 11px;
+		cursor: pointer;
+		padding: 4px;
+	}
+	.popup-success {
+		font-family: var(--font-mono, monospace);
+		font-size: 12px;
+		color: var(--text-muted, #888);
+		padding: 16px 0;
 	}
 </style>

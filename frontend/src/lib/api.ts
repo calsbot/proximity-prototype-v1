@@ -76,7 +76,9 @@ export interface DiscoverResponse {
 }
 
 export function discoverProfiles(cells: string[], requesterDid?: string, limit = 50, offset = 0) {
-	let url = `/profiles/discover?cells=${cells.join(',')}&limit=${limit}&offset=${offset}`;
+	// Cap at 100 cells to stay within URL length limits and server validation
+	const capped = cells.slice(0, 100);
+	let url = `/profiles/discover?cells=${capped.join(',')}&limit=${limit}&offset=${offset}`;
 	if (requesterDid) url += `&requesterDid=${encodeURIComponent(requesterDid)}`;
 	return request<DiscoverResponse>(url);
 }
@@ -599,9 +601,9 @@ export function clearDMLeave(groupId: string) {
 
 // --- Newsletter ---
 
-export function subscribeNewsletter(email: string, name: string) {
+export function subscribeNewsletter(email: string, name: string, did?: string) {
 	return request<{ ok: boolean }>('/newsletter/subscribe', {
 		method: 'POST',
-		body: JSON.stringify({ email, name })
+		body: JSON.stringify({ email, name, did })
 	});
 }

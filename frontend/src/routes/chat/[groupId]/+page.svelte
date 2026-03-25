@@ -1682,7 +1682,7 @@
 		height: 100dvh;
 		max-width: 600px;
 		margin: 0 auto;
-		padding: max(12px, var(--safe-top)) 16px calc(var(--nav-height) + var(--safe-bottom)) 16px;
+		padding: max(12px, var(--safe-top)) 16px calc(var(--nav-height) + var(--safe-bottom) + var(--email-bar-height, 0px)) 16px;
 		display: flex;
 		flex-direction: column;
 		gap: 8px;

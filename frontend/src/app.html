@@ -9,10 +9,55 @@
 		<meta name="apple-mobile-web-app-capable" content="yes" />
 		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 		<title>meetmarket.io</title>
-		<script>if(location.protocol==='http:'&&location.hostname!=='localhost'&&!location.hostname.startsWith('127.'))location.replace(location.href.replace('http:','https:'));if(location.hostname==='www.meetmarket.io')location.replace(location.href.replace('://www.','://'));</script>
+		<script>
+			if(location.protocol==='http:'&&location.hostname!=='localhost'&&!location.hostname.startsWith('127.'))location.replace(location.href.replace('http:','https:'));
+			if(location.hostname==='www.meetmarket.io')location.replace(location.href.replace('://www.','://'));
+			if(location.pathname==='/open')(function(){
+				document.title='open in browser — meetmarket.io';
+				document.addEventListener('DOMContentLoaded',function(){
+					var root=document.getElementById('inapp-gate');
+					if(!root)return;
+					root.style.display='flex';
+					var svk=document.querySelector('[style*="display: contents"]');
+					if(svk)svk.style.display='none';
+					var btn=document.getElementById('copy-btn');
+					var msg=document.getElementById('copied-msg');
+					if(btn)btn.addEventListener('click',function(){
+						try{navigator.clipboard.writeText('https://meetmarket.io').then(function(){
+							btn.style.display='none';msg.style.display='block';
+						});}catch(e){
+							var inp=document.createElement('input');inp.value='https://meetmarket.io';
+							document.body.appendChild(inp);inp.select();document.execCommand('copy');document.body.removeChild(inp);
+							btn.style.display='none';msg.style.display='block';
+						}
+					});
+				});
+			})();
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">
+		<div id="inapp-gate" style="display:none;position:fixed;inset:0;background:#0c0c0c;z-index:99999;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;">
+			<div style="max-width:340px;text-align:center;color:#e0e0e0;">
+				<div style="font-size:22px;font-weight:700;color:#fff;margin-bottom:32px;letter-spacing:-0.5px;">meetmarket.io</div>
+				<div style="margin-bottom:16px;">
+					<div style="font-size:28px;color:#fff;margin-bottom:4px;">&#8943;</div>
+					<div style="width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;border-bottom:10px solid #fff;margin:0 auto 8px;"></div>
+				</div>
+				<div style="font-size:20px;font-weight:600;color:#fff;margin-bottom:8px;">tap the menu above</div>
+				<div style="font-size:16px;color:#aaa;margin-bottom:24px;">then tap <strong style="color:#fff;">open in browser</strong></div>
+				<div style="display:flex;align-items:center;gap:12px;margin-bottom:24px;">
+					<div style="flex:1;height:1px;background:#333;"></div>
+					<span style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#555;">or</span>
+					<div style="flex:1;height:1px;background:#333;"></div>
+				</div>
+				<div style="font-size:14px;color:#999;margin-bottom:12px;">copy the link and paste in your browser</div>
+				<button id="copy-btn" style="display:block;width:100%;padding:14px 24px;background:#fff;color:#0c0c0c;border:none;border-radius:8px;font-size:16px;font-weight:600;cursor:pointer;margin-bottom:16px;">copy link</button>
+				<div id="copied-msg" style="display:none;background:#1a2e1a;border:1px solid #2d5a2d;border-radius:8px;padding:14px 24px;font-size:15px;font-weight:500;color:#7ecf7e;margin-bottom:16px;">&#10003; copied — now paste in your browser</div>
+				<a href="https://meetmarket.io" target="_blank" rel="noopener" style="display:block;font-size:13px;color:#666;text-decoration:underline;margin-bottom:24px;">or try opening directly</a>
+				<div style="font-size:12px;color:#555;">this app needs a real browser for location and notifications.</div>
+			</div>
+		</div>
 		<div style="display: contents">%sveltekit.body%</div>
 	</body>
 </html>
