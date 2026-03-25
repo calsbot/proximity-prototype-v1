@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import { get } from 'svelte/store';
 	import { locationStore, hasLocation, requestLocation } from '$lib/stores/location';
 	import { identityStore } from '$lib/stores/identity';
@@ -159,6 +159,21 @@
 		committedTags;
 		selectedGroups;
 		visibleCount = BATCH_SIZE;
+	});
+
+	// Restore scroll position after profiles render
+	let scrollRestoreTarget = $state<{scroll: number, needProfiles: number} | null>(null);
+	$effect(() => {
+		const target = scrollRestoreTarget;
+		const count = profiles.length;
+		if (target !== null && count >= target.needProfiles) {
+			scrollRestoreTarget = null;
+			tick().then(() => {
+				requestAnimationFrame(() => {
+					window.scrollTo(0, target.scroll);
+				});
+			});
+		}
 	});
 
 	$effect(() => {
@@ -375,6 +390,28 @@
 			serverOffset = resp.profiles.length;
 			console.log('[grid] Discovered', resp.profiles.length, 'profiles of', resp.total, 'total');
 			allProfiles = enrichProfiles(resp.profiles);
+
+			// Restore scroll state if returning from a profile
+			const savedVisible = sessionStorage.getItem('grid-visibleCount');
+			const savedScroll = sessionStorage.getItem('grid-scrollY');
+
+			if (savedVisible && savedScroll) {
+				const targetVisible = parseInt(savedVisible, 10);
+				const scrollTarget = parseInt(savedScroll, 10);
+				sessionStorage.removeItem('grid-visibleCount');
+				sessionStorage.removeItem('grid-scrollY');
+				// Fetch enough pages to fill the saved position
+				while (allProfiles.length < targetVisible && serverOffset < serverTotal) {
+					const more = await discoverProfiles(cells, myDid ?? undefined, SERVER_PAGE_SIZE, serverOffset);
+					serverOffset += more.profiles.length;
+					const existingDids = new Set(allProfiles.map(p => p.did));
+					const newProfiles = enrichProfiles(more.profiles).filter(p => !existingDids.has(p.did));
+					allProfiles = [...allProfiles, ...newProfiles];
+					if (more.profiles.length === 0) break;
+				}
+				visibleCount = Math.max(targetVisible, BATCH_SIZE);
+				scrollRestoreTarget = { scroll: scrollTarget, needProfiles: Math.min(targetVisible, allProfiles.length) };
+			}
 		} catch (e) {
 			console.error('[grid] fetchProfiles failed:', e);
 			allProfiles = [];
@@ -424,6 +461,9 @@
 	}
 
 	async function openChat(profile: NearbyProfile) {
+		// Save scroll state before navigating (before any guards)
+		sessionStorage.setItem('grid-scrollY', String(window.scrollY));
+		sessionStorage.setItem('grid-visibleCount', String(visibleCount));
 		if (!profile.boxPublicKey) {
 			return;
 		}
@@ -549,14 +589,13 @@
 		const observer = new IntersectionObserver((entries) => {
 			if (entries[0]?.isIntersecting && hasMore && !loadingMore) {
 				loadingMore = true;
-				setTimeout(() => {
-					visibleCount += BATCH_SIZE;
-					// If we've shown all locally loaded profiles but server has more, fetch next page
-					if (visibleCount >= allProfiles.length && serverOffset < serverTotal) {
-						fetchMoreProfiles();
-					}
+				visibleCount += BATCH_SIZE;
+				// Prefetch next page when within 2 batches of running out
+				if (visibleCount + BATCH_SIZE * 2 >= allProfiles.length && serverOffset < serverTotal) {
+					fetchMoreProfiles().finally(() => { loadingMore = false; });
+				} else {
 					loadingMore = false;
-				}, 100);
+				}
 			}
 		}, { rootMargin: '200px' });
 		observer.observe(sentinel);
@@ -931,11 +970,11 @@
 		position: relative;
 		overflow: hidden;
 		background: var(--bg-surface);
+		aspect-ratio: 3 / 4;
 	}
 	.cell-img img {
 		width: 100%;
-		height: auto;
-		aspect-ratio: 3 / 4;
+		height: 100%;
 		object-fit: cover;
 		display: block;
 	}
