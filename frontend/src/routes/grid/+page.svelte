@@ -431,15 +431,21 @@
 				allProfiles = [...allProfiles, ...newProfiles];
 			}
 			// Update existing profiles (e.g. online status) without changing order
+			// Only reassign if something actually changed to avoid forced reflow
 			const freshMap = new Map(resp.profiles.map(p => [p.did, p]));
-			allProfiles = allProfiles.map(p => {
+			let anyChanged = false;
+			const updated = allProfiles.map(p => {
 				const fresh = freshMap.get(p.did);
-				if (fresh) {
+				if (fresh && (fresh.lastSeen !== p.lastSeen || fresh.geohashCell !== p.geohashCell)) {
+					anyChanged = true;
 					const enriched = enrichProfiles([fresh])[0];
 					return { ...p, lastSeen: enriched.lastSeen, geohashCell: enriched.geohashCell };
 				}
 				return p;
 			});
+			if (anyChanged) {
+				allProfiles = updated;
+			}
 			console.log('[grid] Refreshed:', newProfiles.length, 'new of', resp.total, 'total');
 		} catch (e) {
 			console.error('[grid] refreshProfiles failed:', e);

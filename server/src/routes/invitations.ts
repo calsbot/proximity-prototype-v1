@@ -53,7 +53,8 @@ invitationRoutes.post('/dm', async (c) => {
 	const recipientGroups = await db.select({ groupId: groupMembers.groupId })
 		.from(groupMembers).where(eq(groupMembers.did, body.recipientDid)).all();
 	const senderGroupIds = new Set(senderGroups.map(g => g.groupId));
-	const sharedGroupId = recipientGroups.find(g => senderGroupIds.has(g.groupId))?.groupId;
+	// Exclude the DM's own groupId — it's not a "real" shared group
+	const sharedGroupId = recipientGroups.find(g => senderGroupIds.has(g.groupId) && g.groupId !== body.groupId)?.groupId;
 	const sharesGroup = !!sharedGroupId;
 	console.log(`[invitations] sharesGroup check: sender=${body.senderDid.slice(-8)} groups=[${senderGroups.map(g => g.groupId.slice(0,8)).join(',')}] recipient=${body.recipientDid.slice(-8)} groups=[${recipientGroups.map(g => g.groupId.slice(0,8)).join(',')}] shared=${sharedGroupId?.slice(0,8) ?? 'none'}`);
 

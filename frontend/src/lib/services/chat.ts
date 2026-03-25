@@ -1180,7 +1180,13 @@ async function handleIncomingMessage(data: {
 						senderProfile.boxPublicKey,
 						keys
 					);
-					markDmAccepted(data.groupId);
+					// Check if DM is actually accepted on the server before marking locally
+					try {
+						const dmCheck = await checkDmAccepted(data.groupId);
+						if (dmCheck.accepted) {
+							markDmAccepted(data.groupId);
+						}
+					} catch {}
 					autoCreatedAt.set(data.groupId, new Date().toISOString());
 					convos = get(conversationsStore);
 					convo = convos.find(c => c.groupId === data.groupId);

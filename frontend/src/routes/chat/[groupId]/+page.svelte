@@ -587,11 +587,14 @@
 			if (keyboardHeight > 100) {
 				keyboardOpen = true;
 				chatEl.style.height = vv.height + 'px';
+				// Keyboard covers the email bar, so don't include its height in padding
+				chatEl.style.paddingBottom = 'calc(var(--nav-height) + var(--safe-bottom))';
 				document.documentElement.scrollTop = 0;
 				document.body.scrollTop = 0;
 			} else {
 				keyboardOpen = false;
 				chatEl.style.height = '';
+				chatEl.style.paddingBottom = '';
 			}
 		};
 		window.visualViewport?.addEventListener('resize', resizeHandler);
