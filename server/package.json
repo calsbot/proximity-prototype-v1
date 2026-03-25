@@ -13,6 +13,7 @@
     "drizzle-orm": "^0.38.0",
     "hono": "^4.0.0",
     "nanoid": "^5.0.0",
+    "resend": "^6.9.4",
     "tweetnacl": "^1.0.3",
     "web-push": "^3.6.7"
   },
