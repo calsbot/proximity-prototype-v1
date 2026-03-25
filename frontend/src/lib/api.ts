@@ -76,11 +76,16 @@ export interface DiscoverResponse {
 }
 
 export function discoverProfiles(cells: string[], requesterDid?: string, limit = 50, offset = 0) {
-	// Cap at 100 cells to stay within URL length limits and server validation
-	const capped = cells.slice(0, 100);
-	let url = `/profiles/discover?cells=${capped.join(',')}&limit=${limit}&offset=${offset}`;
-	if (requesterDid) url += `&requesterDid=${encodeURIComponent(requesterDid)}`;
-	return request<DiscoverResponse>(url);
+	// Use POST to avoid URL length limits with many cells
+	const BASE = import.meta.env.VITE_API_URL || '';
+	return fetch(`${BASE}/profiles/discover`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ cells, requesterDid, limit, offset })
+	}).then(r => {
+		if (!r.ok) throw new Error(`Discover failed: ${r.status}`);
+		return r.json() as Promise<DiscoverResponse>;
+	});
 }
 
 export function searchProfiles(query: string, requesterDid?: string) {

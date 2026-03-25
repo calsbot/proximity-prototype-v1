@@ -143,7 +143,7 @@
 		if (selectedGroups.size > 0) {
 			list = list.filter(p => p.sharedGroups.some(g => selectedGroups.has(g.id)));
 		}
-		return [...list].sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0));
+		return [...list].sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0) || a.did.localeCompare(b.did));
 	});
 
 	let activeFilterCount = $derived(
@@ -274,7 +274,7 @@
 			loading = false;
 		}
 
-		// Auto-refresh every 15 seconds
+		// Auto-refresh every 15 seconds (merges new profiles, doesn't replace)
 		if (!refreshTimer) {
 			refreshTimer = setInterval(() => {
 				const currentLoc = get(locationStore);
@@ -287,7 +287,7 @@
 						if (currentLoc.lat && currentLoc.lon) {
 							cells = buildExpandingCells(currentLoc.lat, currentLoc.lon);
 						}
-						fetchProfiles(cells);
+						refreshProfiles(cells);
 					}
 				}
 			}, 15000);
@@ -380,6 +380,32 @@
 			allProfiles = [];
 		} finally {
 			loading = false;
+		}
+	}
+
+	async function refreshProfiles(cells: string[]) {
+		try {
+			currentCells = cells;
+			const resp = await discoverProfiles(cells, myDid ?? undefined, SERVER_PAGE_SIZE, 0);
+			serverTotal = resp.total;
+			const existingDids = new Set(allProfiles.map(p => p.did));
+			const newProfiles = enrichProfiles(resp.profiles).filter(p => !existingDids.has(p.did));
+			if (newProfiles.length > 0) {
+				allProfiles = [...allProfiles, ...newProfiles];
+			}
+			// Update existing profiles (e.g. online status) without changing order
+			const freshMap = new Map(resp.profiles.map(p => [p.did, p]));
+			allProfiles = allProfiles.map(p => {
+				const fresh = freshMap.get(p.did);
+				if (fresh) {
+					const enriched = enrichProfiles([fresh])[0];
+					return { ...p, lastSeen: enriched.lastSeen, geohashCell: enriched.geohashCell };
+				}
+				return p;
+			});
+			console.log('[grid] Refreshed:', newProfiles.length, 'new of', resp.total, 'total');
+		} catch (e) {
+			console.error('[grid] refreshProfiles failed:', e);
 		}
 	}
 
@@ -492,15 +518,23 @@
 		if (newCells.length === 0) return;
 		// Add new cells to current set
 		currentCells = [...currentCells, ...newCells];
-		// Fetch with full cell set from offset 0 (server will return new matches)
+		// Fetch ALL pages for the current cell set
 		fetchingMore = true;
 		try {
 			const existingDids = new Set(allProfiles.map(p => p.did));
-			const resp = await discoverProfiles(currentCells, myDid ?? undefined, SERVER_PAGE_SIZE, 0);
-			serverTotal = resp.total;
-			const newProfiles = enrichProfiles(resp.profiles).filter(p => !existingDids.has(p.did));
-			if (newProfiles.length > 0) {
-				allProfiles = [...allProfiles, ...newProfiles];
+			let offset = 0;
+			let total = Infinity;
+			while (offset < total) {
+				const resp = await discoverProfiles(currentCells, myDid ?? undefined, SERVER_PAGE_SIZE, offset);
+				total = resp.total;
+				serverTotal = total;
+				const newProfiles = enrichProfiles(resp.profiles).filter(p => !existingDids.has(p.did));
+				for (const p of newProfiles) existingDids.add(p.did);
+				if (newProfiles.length > 0) {
+					allProfiles = [...allProfiles, ...newProfiles];
+				}
+				offset += resp.profiles.length;
+				if (resp.profiles.length === 0) break;
 			}
 		} catch {} finally {
 			fetchingMore = false;

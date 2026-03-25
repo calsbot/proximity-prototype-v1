@@ -157,6 +157,116 @@ profileRoutes.get('/discover', async (c) => {
 });
 
 /**
+ * POST /profiles/discover
+ * Same as GET but accepts cells in JSON body (no URL length limit).
+ */
+profileRoutes.post('/discover', async (c) => {
+	const body = await c.req.json();
+	const cells: string[] = Array.isArray(body.cells) ? body.cells.map((s: string) => String(s).trim()).filter(Boolean) : [];
+	const requesterDid = body.requesterDid;
+	const limit = Math.min(parseInt(body.limit ?? '50', 10) || 50, 200);
+	const offset = parseInt(body.offset ?? '0', 10) || 0;
+
+	if (cells.length === 0) {
+		return c.json({ error: 'cells required' }, 400);
+	}
+
+	// Reuse exact same logic as GET
+	let blockedDids: Set<string> = new Set();
+	if (requesterDid) {
+		const blockRows = await db.select({ blockedDid: blocks.blockedDid })
+			.from(blocks)
+			.where(eq(blocks.blockerDid, requesterDid))
+			.all();
+		blockedDids = new Set(blockRows.map(b => b.blockedDid));
+		const reverseBlockRows = await db.select({ blockerDid: blocks.blockerDid })
+			.from(blocks)
+			.where(eq(blocks.blockedDid, requesterDid))
+			.all();
+		for (const b of reverseBlockRows) blockedDids.add(b.blockerDid);
+	}
+
+	const allProfiles = await db.select({
+		did: profiles.did, displayName: profiles.displayName, bio: profiles.bio,
+		age: profiles.age, boxPublicKey: profiles.boxPublicKey,
+		avatarMediaId: profiles.avatarMediaId, avatarKey: profiles.avatarKey,
+		avatarNonce: profiles.avatarNonce, instagram: profiles.instagram,
+		profileLink: profiles.profileLink, tags: profiles.tags,
+		profileKey: profiles.profileKey, encryptedFields: profiles.encryptedFields,
+		encryptedFieldsNonce: profiles.encryptedFieldsNonce,
+		geohashCells: profiles.geohashCells, lastSeen: profiles.lastSeen
+	}).from(profiles).all();
+
+	const hiddenProfiles = await db.select({ did: flagThrottles.did })
+		.from(flagThrottles).where(eq(flagThrottles.level, 'hidden')).all();
+	const hiddenDids = new Set(hiddenProfiles.map(h => h.did));
+	const staleThreshold = Date.now() - 30 * 24 * 60 * 60 * 1000;
+
+	const matching = allProfiles.filter(p => {
+		if (!p.geohashCells) return false;
+		if (blockedDids.has(p.did)) return false;
+		if (hiddenDids.has(p.did)) return false;
+		if (p.lastSeen) {
+			const lastSeenMs = p.lastSeen instanceof Date ? p.lastSeen.getTime() : Number(p.lastSeen) * 1000;
+			if (lastSeenMs < staleThreshold) return false;
+		}
+		try {
+			const profileCells: string[] = JSON.parse(p.geohashCells);
+			return profileCells.some(pc => cells.some(qc => pc.startsWith(qc) || qc.startsWith(pc)));
+		} catch { return false; }
+	});
+
+	const queryCellsByLength = [...cells].sort((a, b) => b.length - a.length);
+	function proximityScore(profile: typeof matching[0]): number {
+		try {
+			const profileCells: string[] = JSON.parse(profile.geohashCells!);
+			let best = 0;
+			for (const pc of profileCells) {
+				for (const qc of queryCellsByLength) {
+					const minLen = Math.min(pc.length, qc.length);
+					let shared = 0;
+					for (let i = 0; i < minLen; i++) {
+						if (pc[i] === qc[i]) shared++; else break;
+					}
+					if (shared > best) best = shared;
+					if (best >= qc.length) return best;
+				}
+			}
+			return best;
+		} catch { return 0; }
+	}
+
+	const scores = new Map<string, number>();
+	for (const m of matching) scores.set(m.did, proximityScore(m));
+	matching.sort((a, b) => {
+		const scoreDiff = (scores.get(b.did) ?? 0) - (scores.get(a.did) ?? 0);
+		if (scoreDiff !== 0) return scoreDiff;
+		const aMs = a.lastSeen instanceof Date ? a.lastSeen.getTime() : Number(a.lastSeen ?? 0) * 1000;
+		const bMs = b.lastSeen instanceof Date ? b.lastSeen.getTime() : Number(b.lastSeen ?? 0) * 1000;
+		return bMs - aMs;
+	});
+
+	const total = matching.length;
+	const page = matching.slice(offset, offset + limit);
+	const results = page.map(p => {
+		const profileCells: string[] = JSON.parse(p.geohashCells!);
+		const matchedCell = profileCells.find(pc => cells.some(qc => pc.startsWith(qc) || qc.startsWith(pc))) ?? profileCells[0];
+		return {
+			did: p.did, displayName: p.displayName, bio: p.bio, age: p.age,
+			boxPublicKey: p.boxPublicKey, avatarMediaId: p.avatarMediaId,
+			avatarKey: p.avatarKey, avatarNonce: p.avatarNonce,
+			instagram: p.instagram, profileLink: p.profileLink,
+			tags: p.tags ? JSON.parse(p.tags) : [],
+			profileKey: p.profileKey, encryptedFields: p.encryptedFields,
+			encryptedFieldsNonce: p.encryptedFieldsNonce,
+			geohashCell: matchedCell, lastSeen: p.lastSeen
+		};
+	});
+
+	return c.json({ profiles: results, total, limit, offset });
+});
+
+/**
  * GET /profiles/search?q=name&requesterDid=...
  * Search profiles by display name (case-insensitive substring match).
  */
