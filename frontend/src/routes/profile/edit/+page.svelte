@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { identityStore } from '$lib/stores/identity';
 	import { locationStore, refreshLocationIfGranted } from '$lib/stores/location';
-	import { updateProfile, getProfile, uploadMedia, getMedia, getMediaBlob, listBlocks, unblockUser, subscribeNewsletter, getPopularTags, BASE } from '$lib/api';
+	import { updateProfile, getProfile, uploadMedia, getMedia, getMediaBlob, listBlocks, unblockUser, subscribeNewsletter, getPopularTags, deleteProfile, BASE } from '$lib/api';
 	import { encryptMedia, decryptMedia, fileToUint8Array, bytesToObjectUrl } from '$lib/crypto/media';
 	import { loadIdentityFromStorage, downloadIdentityBackup, clearIdentityFromStorage } from '$lib/crypto/identity';
 	import { clearIdentitySession, broadcastIdentityChange } from '$lib/stores/identity';
@@ -42,6 +42,8 @@
 	let showBlocked = $state(false);
 	let confirmReset = $state(false);
 	let resetting = $state(false);
+	let confirmDelete = $state(false);
+	let deleting = $state(false);
 	let wantsUpdates = $state(false);
 	let updateEmail = $state('');
 	let subscribing = $state(false);
@@ -298,12 +300,38 @@
 			}
 			localStorage.clear();
 			sessionStorage.clear();
-			// Tell other tabs identity is gone — they'll reload and hit /setup too
 			broadcastIdentityChange();
 			window.location.href = '/setup';
 		} catch (e) {
 			console.error('Reset failed:', e);
 			resetting = false;
+		}
+	}
+
+	async function handleDeleteAccount() {
+		if (!confirmDelete) {
+			confirmDelete = true;
+			return;
+		}
+		if (!myDid) return;
+		deleting = true;
+		try {
+			// Delete profile and all data from server
+			await deleteProfile(myDid);
+			// Then clear local data
+			await clearIdentityFromStorage();
+			clearIdentitySession();
+			const dbs = await indexedDB.databases();
+			for (const db of dbs) {
+				if (db.name) indexedDB.deleteDatabase(db.name);
+			}
+			localStorage.clear();
+			sessionStorage.clear();
+			broadcastIdentityChange();
+			window.location.href = '/setup';
+		} catch (e) {
+			console.error('Delete account failed:', e);
+			deleting = false;
 		}
 	}
 </script>
@@ -387,10 +415,7 @@
 					{/if}
 				</div>
 
-				<button class="btn-primary" onclick={handleBackup}>
-					{backupDownloaded ? 'downloaded!' : 'back up profile'}
-				</button>
-				<span class="text-caption">save your identity file — it can't be recovered if lost</span>
+				<span class="text-caption">changes are autosaved</span>
 			</div>
 		</div>
 	</div>
@@ -445,15 +470,21 @@
 						<span class="info-label">websocket</span>
 						<span class="info-value">{ws}</span>
 					</div>
-					{:else}
+				{:else}
 					<p class="muted">no identity loaded</p>
 				{/if}
 				<div class="reset-row">
-					<button class="danger" onclick={handleReset} disabled={resetting}>
-						{resetting ? 'resetting...' : confirmReset ? 'tap again to confirm' : 'delete identity & reset'}
+					<button class="btn-primary" onclick={handleBackup}>
+						{backupDownloaded ? 'downloaded!' : 'download identity'}
+					</button>
+					<span class="reset-note">save your identity file — it can't be recovered if lost</span>
+				</div>
+				<div class="reset-row">
+					<button onclick={handleReset} disabled={resetting}>
+						{resetting ? 'removing...' : confirmReset ? 'tap again to confirm' : 'remove account from this browser'}
 					</button>
 					{#if confirmReset && !resetting}
-						<span class="reset-note">this will delete your identity and all local data. you cannot undo this.</span>
+						<span class="reset-note">this does not delete your account. you can restore it by importing your identity file.</span>
 					{/if}
 				</div>
 			</div>
@@ -508,6 +539,18 @@
 			{/if}
 		</div>
 	{/if}
+
+	<!-- Delete account -->
+	<div class="card delete-account-card">
+		<div class="card-body">
+			<button class="delete-account-btn" onclick={handleDeleteAccount} disabled={deleting}>
+				{deleting ? 'deleting...' : confirmDelete ? 'tap again to permanently delete' : 'delete your profile and data'}
+			</button>
+			{#if confirmDelete && !deleting}
+				<span class="delete-account-note">this will permanently delete your profile, messages, and all data from the server. this cannot be undone.</span>
+			{/if}
+		</div>
+	</div>
 </div>
 
 <style>
@@ -820,6 +863,29 @@
 		background: #b91c1c;
 	}
 	.reset-note {
+		font-size: 11px;
+		color: var(--text-muted);
+		line-height: 1.5;
+	}
+	.delete-account-card {
+		margin-top: 24px;
+	}
+	.delete-account-btn {
+		width: 100%;
+		padding: 14px;
+		background: #dc2626;
+		color: #fff;
+		border: none;
+		font-size: 14px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.delete-account-btn:disabled {
+		opacity: 0.6;
+	}
+	.delete-account-note {
+		display: block;
+		margin-top: 8px;
 		font-size: 11px;
 		color: #dc2626;
 		line-height: 1.5;

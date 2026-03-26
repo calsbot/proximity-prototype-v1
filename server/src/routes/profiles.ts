@@ -409,6 +409,11 @@ profileRoutes.delete('/:did', async (c) => {
 	sqliteDb.exec(`DELETE FROM reports WHERE reporter_did = '${did.replace(/'/g, "''")}' OR reported_did = '${did.replace(/'/g, "''")}'`);
 	sqliteDb.exec(`DELETE FROM encrypted_messages WHERE sender_did = '${did.replace(/'/g, "''")}' OR recipient_did = '${did.replace(/'/g, "''")}'`);
 	sqliteDb.exec(`DELETE FROM key_packages WHERE did = '${did.replace(/'/g, "''")}'`);
+	sqliteDb.exec(`DELETE FROM dm_invitations WHERE sender_did = '${did.replace(/'/g, "''")}' OR recipient_did = '${did.replace(/'/g, "''")}'`);
+	sqliteDb.exec(`DELETE FROM dm_leaves WHERE did = '${did.replace(/'/g, "''")}'`);
+	sqliteDb.exec(`DELETE FROM media WHERE uploader_did = '${did.replace(/'/g, "''")}'`);
+	sqliteDb.exec(`DELETE FROM push_subscriptions WHERE did = '${did.replace(/'/g, "''")}'`);
+	sqliteDb.exec(`DELETE FROM auth_challenges WHERE did = '${did.replace(/'/g, "''")}'`);
 	await db.delete(profiles).where(eq(profiles.did, did));
 	return c.json({ ok: true });
 });
