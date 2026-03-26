@@ -6,216 +6,103 @@ import { nanoid } from 'nanoid';
 
 export const profileRoutes = new Hono();
 
-/**
- * GET /profiles/discover?cells=hash1,hash2,...&requesterDid=...
- * Returns profiles in the requested geohash cells.
- * Filters out blocked users if requesterDid is provided.
- */
-profileRoutes.get('/discover', async (c) => {
-	const cellsParam = c.req.query('cells');
-	const requesterDid = c.req.query('requesterDid');
-	const limit = Math.min(parseInt(c.req.query('limit') ?? '50', 10) || 50, 200);
-	const offset = parseInt(c.req.query('offset') ?? '0', 10) || 0;
+// --- Geohash index helpers ---
 
-	if (!cellsParam) {
-		return c.json({ error: 'cells parameter required' }, 400);
-	}
+/** Generate all prefixes of a geohash string: "u33d" → ["u", "u3", "u33", "u33d"] */
+function geohashPrefixes(cell: string): string[] {
+	const prefixes: string[] = [];
+	for (let i = 1; i <= cell.length; i++) prefixes.push(cell.slice(0, i));
+	return prefixes;
+}
 
-	const cells = cellsParam.split(',').map(s => s.trim()).filter(Boolean);
-	if (cells.length === 0 || cells.length > 100) {
-		return c.json({ error: 'Provide 1-100 cells' }, 400);
-	}
-
-	// Get blocked DIDs for the requester
-	let blockedDids: Set<string> = new Set();
-	if (requesterDid) {
-		const blockRows = await db.select({ blockedDid: blocks.blockedDid })
-			.from(blocks)
-			.where(eq(blocks.blockerDid, requesterDid))
-			.all();
-		blockedDids = new Set(blockRows.map(b => b.blockedDid));
-
-		// Also get users who blocked the requester (mutual block)
-		const reverseBlockRows = await db.select({ blockerDid: blocks.blockerDid })
-			.from(blocks)
-			.where(eq(blocks.blockedDid, requesterDid))
-			.all();
-		for (const b of reverseBlockRows) blockedDids.add(b.blockerDid);
-	}
-
-	// Filter with SQL for stale/hidden, then match geohash cells in JS
-	// SQL LIKE with 93+ OR conditions is too slow — but we can at least skip stale/hidden in SQL
-	const staleThresholdSec = Math.floor((Date.now() - 24 * 60 * 60 * 1000) / 1000);
-	const blockedArray = [...blockedDids];
-	const blockedPlaceholders = blockedArray.length > 0 ? blockedArray.map(() => '?').join(',') : null;
-
-	let query = `SELECT did, display_name, bio, age, box_public_key, avatar_media_id, avatar_key, avatar_nonce, instagram, profile_link, tags, profile_key, encrypted_fields, encrypted_fields_nonce, geohash_cells, last_seen
-		FROM profiles
-		WHERE geohash_cells IS NOT NULL
-		AND last_seen > ?
-		AND did NOT IN (SELECT did FROM flag_throttles WHERE level = 'hidden')`;
-	const params: any[] = [staleThresholdSec];
-
-	if (blockedPlaceholders) {
-		query += ` AND did NOT IN (${blockedPlaceholders})`;
-		params.push(...blockedArray);
-	}
-
-	const sqliteDb = (db as any).session?.client;
-	const rawResults = sqliteDb.prepare(query).all(...params);
-
-	// Build a Set for fast cell lookup
-	const cellSet = new Set(cells);
-
-	// Match geohash cells in JS (fast prefix matching)
-	const matching = rawResults.filter((r: any) => {
-		try {
-			const profileCells: string[] = JSON.parse(r.geohash_cells);
-			return profileCells.some(pc => cells.some(qc => pc.startsWith(qc) || qc.startsWith(pc)));
-		} catch { return false; }
-	}).map((r: any) => ({
-		did: r.did,
-		displayName: r.display_name,
-		bio: r.bio,
-		age: r.age,
-		boxPublicKey: r.box_public_key,
-		avatarMediaId: r.avatar_media_id,
-		avatarKey: r.avatar_key,
-		avatarNonce: r.avatar_nonce,
-		instagram: r.instagram,
-		profileLink: r.profile_link,
-		tags: r.tags,
-		profileKey: r.profile_key,
-		encryptedFields: r.encrypted_fields,
-		encryptedFieldsNonce: r.encrypted_fields_nonce,
-		geohashCells: r.geohash_cells,
-		lastSeen: r.last_seen,
-	}));
-
-	// Sort by geohash proximity (longest shared prefix = closest) then by lastSeen as tiebreaker
-	// Higher-precision query cells (longer strings) are the requester's actual location
-	const queryCellsByLength = [...cells].sort((a, b) => b.length - a.length);
-
-	function proximityScore(profile: typeof matching[0]): number {
-		try {
-			const profileCells: string[] = JSON.parse(profile.geohashCells!);
-			let best = 0;
-			for (const pc of profileCells) {
-				for (const qc of queryCellsByLength) {
-					// Count shared prefix length
-					const minLen = Math.min(pc.length, qc.length);
-					let shared = 0;
-					for (let i = 0; i < minLen; i++) {
-						if (pc[i] === qc[i]) shared++;
-						else break;
-					}
-					if (shared > best) best = shared;
-					// Early exit — can't do better than this query cell's length
-					if (best >= qc.length) return best;
+/** Sync the geohash_index table for a profile when its cells change */
+export function syncGeohashIndex(sqliteDb: any, did: string, newCells: string[]) {
+	sqliteDb.exec('BEGIN TRANSACTION');
+	try {
+		sqliteDb.prepare('DELETE FROM geohash_index WHERE did = ?').run(did);
+		if (newCells.length > 0) {
+			const insert = sqliteDb.prepare('INSERT OR IGNORE INTO geohash_index (geohash, did) VALUES (?, ?)');
+			for (const cell of newCells) {
+				for (const prefix of geohashPrefixes(cell)) {
+					insert.run(prefix, did);
 				}
 			}
-			return best;
-		} catch { return 0; }
+		}
+		sqliteDb.exec('COMMIT');
+	} catch (e) {
+		sqliteDb.exec('ROLLBACK');
+		throw e;
 	}
+}
 
-	// Pre-compute scores to avoid re-calculating during sort
-	const scores = new Map<string, number>();
-	for (const m of matching) scores.set(m.did, proximityScore(m));
+/** Shared discover handler for GET and POST */
+async function handleDiscover(cells: string[], requesterDid: string | undefined, limit: number, offset: number) {
+	const sqliteDb = (db as any).session?.client;
 
-	matching.sort((a, b) => {
-		const scoreDiff = (scores.get(b.did) ?? 0) - (scores.get(a.did) ?? 0);
-		if (scoreDiff !== 0) return scoreDiff;
-		// Tiebreak by lastSeen descending
-		const aMs = a.lastSeen instanceof Date ? a.lastSeen.getTime() : Number(a.lastSeen ?? 0) * 1000;
-		const bMs = b.lastSeen instanceof Date ? b.lastSeen.getTime() : Number(b.lastSeen ?? 0) * 1000;
-		return bMs - aMs;
-	});
-
-	const total = matching.length;
-	const page = matching.slice(offset, offset + limit);
-
-	const results = page.map(p => {
-		const profileCells: string[] = JSON.parse(p.geohashCells!);
-		const matchedCell = profileCells.find(pc => cells.some(qc => pc.startsWith(qc) || qc.startsWith(pc))) ?? profileCells[0];
-		return {
-			did: p.did,
-			displayName: p.displayName,
-			bio: p.bio,
-			age: p.age,
-			boxPublicKey: p.boxPublicKey,
-			avatarMediaId: p.avatarMediaId,
-			avatarKey: p.avatarKey,
-			avatarNonce: p.avatarNonce,
-			instagram: p.instagram,
-			profileLink: p.profileLink,
-			tags: p.tags ? JSON.parse(p.tags) : [],
-			profileKey: p.profileKey,
-			encryptedFields: p.encryptedFields,
-			encryptedFieldsNonce: p.encryptedFieldsNonce,
-			geohashCell: matchedCell,
-			lastSeen: p.lastSeen
-		};
-	});
-
-	return c.json({ profiles: results, total, limit, offset });
-});
-
-/**
- * POST /profiles/discover
- * Same as GET but accepts cells in JSON body (no URL length limit).
- */
-profileRoutes.post('/discover', async (c) => {
-	const body = await c.req.json();
-	const cells: string[] = Array.isArray(body.cells) ? body.cells.map((s: string) => String(s).trim()).filter(Boolean) : [];
-	const requesterDid = body.requesterDid;
-	const limit = Math.min(parseInt(body.limit ?? '50', 10) || 50, 200);
-	const offset = parseInt(body.offset ?? '0', 10) || 0;
-
-	if (cells.length === 0) {
-		return c.json({ error: 'cells required' }, 400);
+	// Phase 1: Index lookup — query cells directly match stored prefixes
+	// The index stores all prefixes of profile cells, so querying with raw cells works:
+	// - Query "u33d9" matches stored prefix "u33d9" (from profile cell "u33d9e")
+	// - Query "u33d9e2" matches stored prefix "u33d9e2" if exact, or "u33d9e" via prefix
+	// We also need to check prefixes of query cells to handle case where query is MORE precise than profile
+	// But only generate prefixes for the LONGEST cells (skip single-char global cells)
+	// Skip single-char cells (decoy cells like 0,1,...,z match EVERY profile via prefix)
+	// Only use cells with length >= 2 for index lookup
+	const querySet = new Set<string>();
+	for (const cell of cells) {
+		if (cell.length >= 2) {
+			querySet.add(cell);
+			// Add prefixes down to length 2 for longer cells (handles query more precise than profile)
+			for (let len = 2; len < cell.length; len++) {
+				querySet.add(cell.slice(0, len));
+			}
+		}
 	}
+	const queryArray = [...querySet];
+	if (queryArray.length === 0) return { profiles: [], total: 0, limit, offset };
 
-	// Reuse exact same logic as GET
+	// Query the geohash index for matching DIDs
+	const placeholders = queryArray.map(() => '?').join(',');
+	const matchedDids: string[] = sqliteDb
+		.prepare(`SELECT DISTINCT did FROM geohash_index WHERE geohash IN (${placeholders})`)
+		.all(...queryArray)
+		.map((r: any) => r.did);
+
+	if (matchedDids.length === 0) return { profiles: [], total: 0, limit, offset };
+
+	// Phase 2: Fetch full profiles for matched DIDs with stale/hidden/blocked filters
+	const staleThresholdSec = Math.floor((Date.now() - 24 * 60 * 60 * 1000) / 1000);
+
 	let blockedDids: Set<string> = new Set();
 	if (requesterDid) {
 		const blockRows = await db.select({ blockedDid: blocks.blockedDid })
-			.from(blocks)
-			.where(eq(blocks.blockerDid, requesterDid))
-			.all();
+			.from(blocks).where(eq(blocks.blockerDid, requesterDid)).all();
 		blockedDids = new Set(blockRows.map(b => b.blockedDid));
 		const reverseBlockRows = await db.select({ blockerDid: blocks.blockerDid })
-			.from(blocks)
-			.where(eq(blocks.blockedDid, requesterDid))
-			.all();
+			.from(blocks).where(eq(blocks.blockedDid, requesterDid)).all();
 		for (const b of reverseBlockRows) blockedDids.add(b.blockerDid);
 	}
 
-	// Filter with SQL for stale/hidden, then match geohash cells in JS
-	const staleThresholdSec = Math.floor((Date.now() - 24 * 60 * 60 * 1000) / 1000);
+	// Batch the DID lookup (SQLite handles large IN clauses fine)
+	const didPlaceholders = matchedDids.map(() => '?').join(',');
 	const blockedArray = [...blockedDids];
-	const blockedPlaceholders = blockedArray.length > 0 ? blockedArray.map(() => '?').join(',') : null;
+	const blockedPH = blockedArray.length > 0 ? blockedArray.map(() => '?').join(',') : null;
 
 	let query = `SELECT did, display_name, bio, age, box_public_key, avatar_media_id, avatar_key, avatar_nonce, instagram, profile_link, tags, profile_key, encrypted_fields, encrypted_fields_nonce, geohash_cells, last_seen
 		FROM profiles
-		WHERE geohash_cells IS NOT NULL
+		WHERE did IN (${didPlaceholders})
 		AND last_seen > ?
 		AND did NOT IN (SELECT did FROM flag_throttles WHERE level = 'hidden')`;
-	const params: any[] = [staleThresholdSec];
+	const params: any[] = [...matchedDids, staleThresholdSec];
 
-	if (blockedPlaceholders) {
-		query += ` AND did NOT IN (${blockedPlaceholders})`;
+	if (blockedPH) {
+		query += ` AND did NOT IN (${blockedPH})`;
 		params.push(...blockedArray);
 	}
 
-	const sqliteDb = (db as any).session?.client;
 	const rawResults = sqliteDb.prepare(query).all(...params);
 
-	const matching = rawResults.filter((r: any) => {
-		try {
-			const profileCells: string[] = JSON.parse(r.geohash_cells);
-			return profileCells.some(pc => cells.some(qc => pc.startsWith(qc) || qc.startsWith(pc)));
-		} catch { return false; }
-	}).map((r: any) => ({
+	// Phase 3: Score and sort (only parse geohash_cells for matched profiles)
+	const matching = rawResults.map((r: any) => ({
 		did: r.did, displayName: r.display_name, bio: r.bio,
 		age: r.age, boxPublicKey: r.box_public_key,
 		avatarMediaId: r.avatar_media_id, avatarKey: r.avatar_key,
@@ -251,8 +138,8 @@ profileRoutes.post('/discover', async (c) => {
 	matching.sort((a, b) => {
 		const scoreDiff = (scores.get(b.did) ?? 0) - (scores.get(a.did) ?? 0);
 		if (scoreDiff !== 0) return scoreDiff;
-		const aMs = a.lastSeen instanceof Date ? a.lastSeen.getTime() : Number(a.lastSeen ?? 0) * 1000;
-		const bMs = b.lastSeen instanceof Date ? b.lastSeen.getTime() : Number(b.lastSeen ?? 0) * 1000;
+		const aMs = Number(a.lastSeen ?? 0) * 1000;
+		const bMs = Number(b.lastSeen ?? 0) * 1000;
 		return bMs - aMs;
 	});
 
@@ -273,7 +160,36 @@ profileRoutes.post('/discover', async (c) => {
 		};
 	});
 
-	return c.json({ profiles: results, total, limit, offset });
+	return { profiles: results, total, limit, offset };
+}
+
+/**
+ * GET /profiles/discover?cells=hash1,hash2,...&requesterDid=...
+ */
+profileRoutes.get('/discover', async (c) => {
+	const cellsParam = c.req.query('cells');
+	if (!cellsParam) return c.json({ error: 'cells parameter required' }, 400);
+	const cells = cellsParam.split(',').map(s => s.trim()).filter(Boolean);
+	if (cells.length === 0) return c.json({ error: 'Provide at least 1 cell' }, 400);
+	const requesterDid = c.req.query('requesterDid');
+	const limit = Math.min(parseInt(c.req.query('limit') ?? '50', 10) || 50, 200);
+	const offset = parseInt(c.req.query('offset') ?? '0', 10) || 0;
+	c.header('Cache-Control', 'public, max-age=30');
+	return c.json(await handleDiscover(cells, requesterDid, limit, offset));
+});
+
+/**
+ * POST /profiles/discover — accepts cells in JSON body (no URL length limit)
+ */
+profileRoutes.post('/discover', async (c) => {
+	const body = await c.req.json();
+	const cells: string[] = Array.isArray(body.cells) ? body.cells.map((s: string) => String(s).trim()).filter(Boolean) : [];
+	if (cells.length === 0) return c.json({ error: 'cells required' }, 400);
+	const requesterDid = body.requesterDid;
+	const limit = Math.min(parseInt(body.limit ?? '50', 10) || 50, 200);
+	const offset = parseInt(body.offset ?? '0', 10) || 0;
+	c.header('Cache-Control', 'public, max-age=30');
+	return c.json(await handleDiscover(cells, requesterDid, limit, offset));
 });
 
 /**
@@ -402,6 +318,16 @@ profileRoutes.put('/:did', async (c) => {
 		lastSeen: new Date()
 	}).where(eq(profiles.did, did));
 
+	// Sync geohash index when cells change
+	if (body.geohashCells) {
+		try {
+			const sqliteDb = (db as any).session?.client ?? (db as any).$client;
+			syncGeohashIndex(sqliteDb, did, body.geohashCells);
+		} catch (e) {
+			console.error('[profiles] Failed to sync geohash index:', e);
+		}
+	}
+
 	return c.json({ ok: true });
 });
 
@@ -434,6 +360,7 @@ profileRoutes.delete('/:did', async (c) => {
 			`DELETE FROM flags WHERE reported_did = '${escaped}' OR reporter_did = '${escaped}' OR flagger_did = '${escaped}' OR flagged_did = '${escaped}'`,
 			`DELETE FROM flag_throttles WHERE did = '${escaped}'`,
 			`DELETE FROM group_keys WHERE did = '${escaped}'`,
+			`DELETE FROM geohash_index WHERE did = '${escaped}'`,
 			`DELETE FROM profiles WHERE did = '${escaped}'`,
 		];
 		for (const sql of tables) {

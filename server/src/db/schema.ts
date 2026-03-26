@@ -213,6 +213,13 @@ export const csamHashes = sqliteTable('csam_hashes', {
 	createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date())
 });
 
+// --- Geohash index for fast discover queries ---
+
+export const geohashIndex = sqliteTable('geohash_index', {
+	geohash: text('geohash').notNull(),
+	did: text('did').notNull(),
+});
+
 // --- Push notification subscriptions ---
 
 export const pushSubscriptions = sqliteTable('push_subscriptions', {

@@ -414,6 +414,44 @@ function initDb() {
 	} catch (e) {
 		console.error('[db] Media migration error:', e);
 	}
+
+	// --- Geohash index table for fast discover queries ---
+	try {
+		sqliteDb.exec(`
+			CREATE TABLE IF NOT EXISTS geohash_index (
+				geohash TEXT NOT NULL,
+				did TEXT NOT NULL,
+				PRIMARY KEY (geohash, did)
+			)
+		`);
+		sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_geohash_index_did ON geohash_index(did)`);
+
+		// Backfill if empty
+		const indexCount = sqliteDb.prepare('SELECT COUNT(*) as cnt FROM geohash_index').get();
+		const profileCount = sqliteDb.prepare("SELECT COUNT(*) as cnt FROM profiles WHERE geohash_cells IS NOT NULL AND geohash_cells != '[]'").get();
+		if (indexCount.cnt === 0 && profileCount.cnt > 0) {
+			console.log(`[db] Backfilling geohash_index from ${profileCount.cnt} profiles...`);
+			const allProfiles = sqliteDb.prepare("SELECT did, geohash_cells FROM profiles WHERE geohash_cells IS NOT NULL AND geohash_cells != '[]'").all();
+			const insert = sqliteDb.prepare('INSERT OR IGNORE INTO geohash_index (geohash, did) VALUES (?, ?)');
+			sqliteDb.exec('BEGIN TRANSACTION');
+			let rowCount = 0;
+			for (const p of allProfiles) {
+				try {
+					const cells: string[] = JSON.parse(p.geohash_cells);
+					for (const cell of cells) {
+						for (let len = 1; len <= cell.length; len++) {
+							insert.run(cell.slice(0, len), p.did);
+							rowCount++;
+						}
+					}
+				} catch {}
+			}
+			sqliteDb.exec('COMMIT');
+			console.log(`[db] Geohash index backfilled: ${rowCount} rows for ${allProfiles.length} profiles`);
+		}
+	} catch (e) {
+		console.error('[db] Geohash index migration error:', e);
+	}
 }
 
 initDb();
