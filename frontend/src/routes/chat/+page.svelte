@@ -595,8 +595,12 @@
 					.filter(c => {
 						// Hide empty DMs (user viewed profile but never messaged)
 						if (!c.isGroup && (!c.messages || c.messages.length === 0) && !c.dmAccepted) return false;
-						// Hide DMs where invitation is still pending (not yet accepted by either side)
-						if (!c.isGroup && !c.dmAccepted && c.messages?.length > 0) return false;
+						// Hide pending DMs where I'm the RECEIVER (show in requests tab instead)
+						// But show if I'm the SENDER (first message is mine)
+						if (!c.isGroup && !c.dmAccepted && c.messages?.length > 0) {
+							const firstMsg = c.messages[0];
+							if (!firstMsg?.isMine) return false; // I'm receiver — hide from messages
+						}
 						return true;
 					})
 					.sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()) as convo}

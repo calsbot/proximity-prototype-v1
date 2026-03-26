@@ -14,7 +14,11 @@
 	import { decryptProfileFields } from '$lib/crypto/profile';
 	import ProximityMap from '$lib/components/ProximityMap.svelte';
 
-	let viewMode = $state<'grid' | 'map'>('grid');
+	let viewMode = $state<'grid' | 'map'>(
+		typeof window !== 'undefined' && sessionStorage.getItem('grid-viewMode') === 'map'
+			? (() => { sessionStorage.removeItem('grid-viewMode'); return 'map' as const; })()
+			: 'grid'
+	);
 	let locationDebugLog = $state<string[]>([]);
 
 	interface NearbyProfile {
@@ -51,6 +55,7 @@
 	let committedTags = $state<Set<string>>(new Set());
 	let selectedGroups = $state<Set<string>>(new Set());
 	let filterHasPic = $state(false);
+	let filterOnline = $state(false);
 	let showFilter = $state(false);
 	// Server pagination
 	let serverTotal = $state(0);
@@ -150,11 +155,16 @@
 		if (filterHasPic) {
 			list = list.filter(p => !!p.avatarMediaId);
 		}
+		// Online filter (seen in last 5 minutes)
+		if (filterOnline) {
+			const fiveMinAgo = Date.now() - 5 * 60 * 1000;
+			list = list.filter(p => p.lastSeen && (Number(p.lastSeen) * 1000) > fiveMinAgo);
+		}
 		return [...list].sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0) || a.did.localeCompare(b.did));
 	});
 
 	let activeFilterCount = $derived(
-		committedTags.size + selectedGroups.size + (filterHasPic ? 1 : 0)
+		committedTags.size + selectedGroups.size + (filterHasPic ? 1 : 0) + (filterOnline ? 1 : 0)
 	);
 
 	// Only show visibleCount profiles (for infinite scroll)
@@ -166,6 +176,7 @@
 		committedTags;
 		selectedGroups;
 		filterHasPic;
+		filterOnline;
 		visibleCount = BATCH_SIZE;
 	});
 
@@ -416,10 +427,13 @@
 			const savedTags = sessionStorage.getItem('grid-filterTags');
 			const savedGroups = sessionStorage.getItem('grid-filterGroups');
 
+			const savedOnline = sessionStorage.getItem('grid-filterOnline');
 			if (savedHasPic !== null) filterHasPic = savedHasPic === '1';
+			if (savedOnline !== null) filterOnline = savedOnline === '1';
 			if (savedTags) try { committedTags = new Set(JSON.parse(savedTags)); } catch {}
 			if (savedGroups) try { selectedGroups = new Set(JSON.parse(savedGroups)); } catch {}
 			sessionStorage.removeItem('grid-filterHasPic');
+			sessionStorage.removeItem('grid-filterOnline');
 			sessionStorage.removeItem('grid-filterTags');
 			sessionStorage.removeItem('grid-filterGroups');
 
@@ -499,6 +513,7 @@
 		sessionStorage.setItem('grid-scrollY', String(window.scrollY));
 		sessionStorage.setItem('grid-visibleCount', String(visibleCount));
 		sessionStorage.setItem('grid-filterHasPic', filterHasPic ? '1' : '');
+		sessionStorage.setItem('grid-filterOnline', filterOnline ? '1' : '');
 		sessionStorage.setItem('grid-filterTags', JSON.stringify(Array.from(committedTags)));
 		sessionStorage.setItem('grid-filterGroups', JSON.stringify(Array.from(selectedGroups)));
 		if (!profile.boxPublicKey) {
@@ -533,7 +548,9 @@
 
 	function getPresence(lastSeen: string): Presence {
 		if (!lastSeen) return 'away';
-		const ms = new Date(lastSeen).getTime();
+		const num = Number(lastSeen);
+		// If it's a small number, it's unix seconds — convert to ms
+		const ms = num > 0 && num < 1e12 ? num * 1000 : new Date(lastSeen).getTime();
 		if (isNaN(ms)) return 'away';
 		const ago = Date.now() - ms;
 		if (ago < 30 * 60 * 1000) return 'online';
@@ -714,9 +731,14 @@
 							class:selected={filterHasPic}
 							onclick={() => filterHasPic = !filterHasPic}
 						>has pic</button>
+						<button
+							class="group-row"
+							class:selected={filterOnline}
+							onclick={() => filterOnline = !filterOnline}
+						>online</button>
 					</div>
 					{#if activeFilterCount > 0}
-						<button class="filter-clear" onclick={() => { committedTags = new Set(); tagInput = ''; selectedGroups = new Set(); filterHasPic = false; }}>clear filters</button>
+						<button class="filter-clear" onclick={() => { committedTags = new Set(); tagInput = ''; selectedGroups = new Set(); filterHasPic = false; filterOnline = false; }}>clear filters</button>
 					{/if}
 				</div>
 			{/if}

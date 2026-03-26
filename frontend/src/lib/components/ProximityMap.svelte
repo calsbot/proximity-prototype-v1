@@ -150,7 +150,7 @@
 		if (!profile.boxPublicKey) return;
 		try {
 			const groupId = await startConversation(profile.did, profile.displayName, profile.boxPublicKey);
-			goto(`/chat/${groupId}`);
+			goto(`/chat/${groupId}?from=map`);
 		} catch (e) {
 			console.error('Failed to start conversation:', e);
 		}

@@ -1278,7 +1278,8 @@
 				<button class="back" onclick={() => {
 					if (showingProfile) { showingProfile = false; }
 					else if (viewingMemberDid) { viewingMemberDid = null; }
-					else { goto(navFrom === 'grid' ? '/grid' : '/chat'); }
+					else if (navFrom === 'map') { sessionStorage.setItem('grid-viewMode', 'map'); goto('/grid'); }
+				else { goto(navFrom === 'grid' ? '/grid' : '/chat'); }
 				}}>&larr;</button>
 				<span class="title">{convo?.peerName ?? pendingPeer?.name ?? 'conversation'}</span>
 				{#if isMuted}<span class="header-tag">muted</span>{/if}

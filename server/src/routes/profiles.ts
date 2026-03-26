@@ -43,50 +43,54 @@ profileRoutes.get('/discover', async (c) => {
 		for (const b of reverseBlockRows) blockedDids.add(b.blockerDid);
 	}
 
-	const allProfiles = await db.select({
-		did: profiles.did,
-		displayName: profiles.displayName,
-		bio: profiles.bio,
-		age: profiles.age,
-		boxPublicKey: profiles.boxPublicKey,
-		avatarMediaId: profiles.avatarMediaId,
-		avatarKey: profiles.avatarKey,
-		avatarNonce: profiles.avatarNonce,
-		instagram: profiles.instagram,
-		profileLink: profiles.profileLink,
-		tags: profiles.tags,
-		profileKey: profiles.profileKey,
-		encryptedFields: profiles.encryptedFields,
-		encryptedFieldsNonce: profiles.encryptedFieldsNonce,
-		geohashCells: profiles.geohashCells,
-		lastSeen: profiles.lastSeen
-	}).from(profiles).all();
+	// Filter with SQL for stale/hidden, then match geohash cells in JS
+	// SQL LIKE with 93+ OR conditions is too slow — but we can at least skip stale/hidden in SQL
+	const staleThresholdSec = Math.floor((Date.now() - 30 * 24 * 60 * 60 * 1000) / 1000);
+	const blockedArray = [...blockedDids];
+	const blockedPlaceholders = blockedArray.length > 0 ? blockedArray.map(() => '?').join(',') : null;
 
-	// Get hidden profiles (flagged with level = 'hidden')
-	const hiddenProfiles = await db.select({ did: flagThrottles.did })
-		.from(flagThrottles).where(eq(flagThrottles.level, 'hidden')).all();
-	const hiddenDids = new Set(hiddenProfiles.map(h => h.did));
+	let query = `SELECT did, display_name, bio, age, box_public_key, avatar_media_id, avatar_key, avatar_nonce, instagram, profile_link, tags, profile_key, encrypted_fields, encrypted_fields_nonce, geohash_cells, last_seen
+		FROM profiles
+		WHERE geohash_cells IS NOT NULL
+		AND last_seen > ?
+		AND did NOT IN (SELECT did FROM flag_throttles WHERE level = 'hidden')`;
+	const params: any[] = [staleThresholdSec];
 
-	// Hide profiles not seen in over 30 days
-	const staleThreshold = Date.now() - 30 * 24 * 60 * 60 * 1000;
+	if (blockedPlaceholders) {
+		query += ` AND did NOT IN (${blockedPlaceholders})`;
+		params.push(...blockedArray);
+	}
 
-	const matching = allProfiles.filter(p => {
-		if (!p.geohashCells) return false;
-		if (blockedDids.has(p.did)) return false;
-		if (hiddenDids.has(p.did)) return false;
-		// Filter out stale profiles
-		if (p.lastSeen) {
-			const lastSeenMs = p.lastSeen instanceof Date ? p.lastSeen.getTime() : Number(p.lastSeen) * 1000;
-			if (lastSeenMs < staleThreshold) return false;
-		}
+	const sqliteDb = (db as any).session?.client;
+	const rawResults = sqliteDb.prepare(query).all(...params);
+
+	// Build a Set for fast cell lookup
+	const cellSet = new Set(cells);
+
+	// Match geohash cells in JS (fast prefix matching)
+	const matching = rawResults.filter((r: any) => {
 		try {
-			const profileCells: string[] = JSON.parse(p.geohashCells);
-			// Support prefix matching: a query cell "gcpuu" (precision 5) matches profile cell "gcpuuz1" (precision 7)
+			const profileCells: string[] = JSON.parse(r.geohash_cells);
 			return profileCells.some(pc => cells.some(qc => pc.startsWith(qc) || qc.startsWith(pc)));
-		} catch {
-			return false;
-		}
-	});
+		} catch { return false; }
+	}).map((r: any) => ({
+		did: r.did,
+		displayName: r.display_name,
+		bio: r.bio,
+		age: r.age,
+		boxPublicKey: r.box_public_key,
+		avatarMediaId: r.avatar_media_id,
+		avatarKey: r.avatar_key,
+		avatarNonce: r.avatar_nonce,
+		instagram: r.instagram,
+		profileLink: r.profile_link,
+		tags: r.tags,
+		profileKey: r.profile_key,
+		encryptedFields: r.encrypted_fields,
+		encryptedFieldsNonce: r.encrypted_fields_nonce,
+		geohashCells: r.geohash_cells,
+		lastSeen: r.last_seen,
+	}));
 
 	// Sort by geohash proximity (longest shared prefix = closest) then by lastSeen as tiebreaker
 	// Higher-precision query cells (longer strings) are the requester's actual location
@@ -186,35 +190,41 @@ profileRoutes.post('/discover', async (c) => {
 		for (const b of reverseBlockRows) blockedDids.add(b.blockerDid);
 	}
 
-	const allProfiles = await db.select({
-		did: profiles.did, displayName: profiles.displayName, bio: profiles.bio,
-		age: profiles.age, boxPublicKey: profiles.boxPublicKey,
-		avatarMediaId: profiles.avatarMediaId, avatarKey: profiles.avatarKey,
-		avatarNonce: profiles.avatarNonce, instagram: profiles.instagram,
-		profileLink: profiles.profileLink, tags: profiles.tags,
-		profileKey: profiles.profileKey, encryptedFields: profiles.encryptedFields,
-		encryptedFieldsNonce: profiles.encryptedFieldsNonce,
-		geohashCells: profiles.geohashCells, lastSeen: profiles.lastSeen
-	}).from(profiles).all();
+	// Filter with SQL for stale/hidden, then match geohash cells in JS
+	const staleThresholdSec = Math.floor((Date.now() - 30 * 24 * 60 * 60 * 1000) / 1000);
+	const blockedArray = [...blockedDids];
+	const blockedPlaceholders = blockedArray.length > 0 ? blockedArray.map(() => '?').join(',') : null;
 
-	const hiddenProfiles = await db.select({ did: flagThrottles.did })
-		.from(flagThrottles).where(eq(flagThrottles.level, 'hidden')).all();
-	const hiddenDids = new Set(hiddenProfiles.map(h => h.did));
-	const staleThreshold = Date.now() - 30 * 24 * 60 * 60 * 1000;
+	let query = `SELECT did, display_name, bio, age, box_public_key, avatar_media_id, avatar_key, avatar_nonce, instagram, profile_link, tags, profile_key, encrypted_fields, encrypted_fields_nonce, geohash_cells, last_seen
+		FROM profiles
+		WHERE geohash_cells IS NOT NULL
+		AND last_seen > ?
+		AND did NOT IN (SELECT did FROM flag_throttles WHERE level = 'hidden')`;
+	const params: any[] = [staleThresholdSec];
 
-	const matching = allProfiles.filter(p => {
-		if (!p.geohashCells) return false;
-		if (blockedDids.has(p.did)) return false;
-		if (hiddenDids.has(p.did)) return false;
-		if (p.lastSeen) {
-			const lastSeenMs = p.lastSeen instanceof Date ? p.lastSeen.getTime() : Number(p.lastSeen) * 1000;
-			if (lastSeenMs < staleThreshold) return false;
-		}
+	if (blockedPlaceholders) {
+		query += ` AND did NOT IN (${blockedPlaceholders})`;
+		params.push(...blockedArray);
+	}
+
+	const sqliteDb = (db as any).session?.client;
+	const rawResults = sqliteDb.prepare(query).all(...params);
+
+	const matching = rawResults.filter((r: any) => {
 		try {
-			const profileCells: string[] = JSON.parse(p.geohashCells);
+			const profileCells: string[] = JSON.parse(r.geohash_cells);
 			return profileCells.some(pc => cells.some(qc => pc.startsWith(qc) || qc.startsWith(pc)));
 		} catch { return false; }
-	});
+	}).map((r: any) => ({
+		did: r.did, displayName: r.display_name, bio: r.bio,
+		age: r.age, boxPublicKey: r.box_public_key,
+		avatarMediaId: r.avatar_media_id, avatarKey: r.avatar_key,
+		avatarNonce: r.avatar_nonce, instagram: r.instagram,
+		profileLink: r.profile_link, tags: r.tags,
+		profileKey: r.profile_key, encryptedFields: r.encrypted_fields,
+		encryptedFieldsNonce: r.encrypted_fields_nonce,
+		geohashCells: r.geohash_cells, lastSeen: r.last_seen,
+	}));
 
 	const queryCellsByLength = [...cells].sort((a, b) => b.length - a.length);
 	function proximityScore(profile: typeof matching[0]): number {
