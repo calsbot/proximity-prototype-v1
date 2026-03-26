@@ -5,7 +5,7 @@
 	import { locationStore, hasLocation, requestLocation } from '$lib/stores/location';
 	import { identityStore } from '$lib/stores/identity';
 	import { distanceMeters, center, neighbors, encode, generateDecoyCells } from '$lib/geo/geohash';
-	import { discoverProfiles, updateProfile, listGroups, getDMInvitations, listPendingInvites, BASE } from '$lib/api';
+	import { discoverProfiles, updateProfile, listGroups, getDMInvitations, listPendingInvites, getProfile, BASE } from '$lib/api';
 	import { getConversationId, initChat } from '$lib/services/chat';
 	import { conversationsStore } from '$lib/stores/conversations';
 	import { requestCountStore } from '$lib/stores/requestCount';
@@ -50,6 +50,7 @@
 	let tagInput = $state('');
 	let committedTags = $state<Set<string>>(new Set());
 	let selectedGroups = $state<Set<string>>(new Set());
+	let filterHasPic = $state(false);
 	let showFilter = $state(false);
 	// Server pagination
 	let serverTotal = $state(0);
@@ -62,6 +63,8 @@
 	let requestSenderDids = $state<Set<string>>(new Set());
 
 	let myDid = $derived($identityStore.identity?.did);
+	let myProfile = $state<{displayName: string; avatarMediaId?: string | null; avatarKey?: string | null; avatarNonce?: string | null} | null>(null);
+	let myAvatarUrl = $state<string | null>(null);
 	let loaded = $state(false);
 
 	// Infinite scroll state
@@ -143,11 +146,15 @@
 		if (selectedGroups.size > 0) {
 			list = list.filter(p => p.sharedGroups.some(g => selectedGroups.has(g.id)));
 		}
+		// Has pic filter
+		if (filterHasPic) {
+			list = list.filter(p => !!p.avatarMediaId);
+		}
 		return [...list].sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0) || a.did.localeCompare(b.did));
 	});
 
 	let activeFilterCount = $derived(
-		committedTags.size + selectedGroups.size
+		committedTags.size + selectedGroups.size + (filterHasPic ? 1 : 0)
 	);
 
 	// Only show visibleCount profiles (for infinite scroll)
@@ -158,6 +165,7 @@
 	$effect(() => {
 		committedTags;
 		selectedGroups;
+		filterHasPic;
 		visibleCount = BATCH_SIZE;
 	});
 
@@ -183,6 +191,16 @@
 
 		// Fire-and-forget chat init
 		initChat().catch(() => {});
+
+		// Fetch own profile for "you" cell
+		getProfile(did).then(p => {
+			myProfile = p;
+			if (p.avatarMediaId && p.avatarKey && p.avatarNonce) {
+				getDecryptedAvatarUrl(p.avatarMediaId, p.avatarKey, p.avatarNonce).then(url => {
+					if (url) myAvatarUrl = url;
+				});
+			}
+		}).catch(() => {});
 
 		// Fetch pending requests for grid badges
 		fetchRequests(did);
@@ -391,9 +409,19 @@
 			console.log('[grid] Discovered', resp.profiles.length, 'profiles of', resp.total, 'total');
 			allProfiles = enrichProfiles(resp.profiles);
 
-			// Restore scroll state if returning from a profile
+			// Restore scroll + filter state if returning from a profile
 			const savedVisible = sessionStorage.getItem('grid-visibleCount');
 			const savedScroll = sessionStorage.getItem('grid-scrollY');
+			const savedHasPic = sessionStorage.getItem('grid-filterHasPic');
+			const savedTags = sessionStorage.getItem('grid-filterTags');
+			const savedGroups = sessionStorage.getItem('grid-filterGroups');
+
+			if (savedHasPic !== null) filterHasPic = savedHasPic === '1';
+			if (savedTags) try { committedTags = new Set(JSON.parse(savedTags)); } catch {}
+			if (savedGroups) try { selectedGroups = new Set(JSON.parse(savedGroups)); } catch {}
+			sessionStorage.removeItem('grid-filterHasPic');
+			sessionStorage.removeItem('grid-filterTags');
+			sessionStorage.removeItem('grid-filterGroups');
 
 			if (savedVisible && savedScroll) {
 				const targetVisible = parseInt(savedVisible, 10);
@@ -467,9 +495,12 @@
 	}
 
 	async function openChat(profile: NearbyProfile) {
-		// Save scroll state before navigating (before any guards)
+		// Save scroll + filter state before navigating
 		sessionStorage.setItem('grid-scrollY', String(window.scrollY));
 		sessionStorage.setItem('grid-visibleCount', String(visibleCount));
+		sessionStorage.setItem('grid-filterHasPic', filterHasPic ? '1' : '');
+		sessionStorage.setItem('grid-filterTags', JSON.stringify(Array.from(committedTags)));
+		sessionStorage.setItem('grid-filterGroups', JSON.stringify(Array.from(selectedGroups)));
 		if (!profile.boxPublicKey) {
 			return;
 		}
@@ -596,9 +627,17 @@
 			if (entries[0]?.isIntersecting && hasMore && !loadingMore) {
 				loadingMore = true;
 				visibleCount += BATCH_SIZE;
-				// Prefetch next page when within 2 batches of running out
-				if (visibleCount + BATCH_SIZE * 2 >= allProfiles.length && serverOffset < serverTotal) {
-					fetchMoreProfiles().finally(() => { loadingMore = false; });
+
+				async function loadUntilVisible() {
+					// Keep fetching server pages until we have enough filtered profiles to show
+					// or the server runs out
+					while (visibleCount > sortedProfiles.length && serverOffset < serverTotal) {
+						await fetchMoreProfiles();
+					}
+				}
+
+				if (visibleCount + BATCH_SIZE * 2 >= sortedProfiles.length && serverOffset < serverTotal) {
+					loadUntilVisible().finally(() => { loadingMore = false; });
 				} else {
 					loadingMore = false;
 				}
@@ -669,8 +708,15 @@
 							<a href="/chat" class="group-row create">+ create group</a>
 						</div>
 					{/if}
+					<div class="groups-section">
+						<button
+							class="group-row"
+							class:selected={filterHasPic}
+							onclick={() => filterHasPic = !filterHasPic}
+						>has pic</button>
+					</div>
 					{#if activeFilterCount > 0}
-						<button class="filter-clear" onclick={() => { committedTags = new Set(); tagInput = ''; selectedGroups = new Set(); }}>clear filters</button>
+						<button class="filter-clear" onclick={() => { committedTags = new Set(); tagInput = ''; selectedGroups = new Set(); filterHasPic = false; }}>clear filters</button>
 					{/if}
 				</div>
 			{/if}
@@ -721,6 +767,24 @@
 			<p class="status">no one nearby right now.</p>
 		{:else}
 			<div class="photo-grid">
+				{#if myProfile}
+					<button class="cell" onclick={() => { import('$app/navigation').then(m => m.goto('/profile/edit')); }}>
+						<div class="cell-img online">
+							{#if myAvatarUrl}
+								<img src={myAvatarUrl} alt="you" loading="lazy" />
+							{:else}
+								<svg viewBox="0 0 3 4" xmlns="http://www.w3.org/2000/svg" class="cell-spacer"></svg>
+								<div class="cell-placeholder">
+									<span class="cell-initial">{myProfile.displayName?.charAt(0)?.toUpperCase() || '?'}</span>
+								</div>
+							{/if}
+						</div>
+						<div class="cell-label">
+							<span class="cell-name">you</span>
+							<span class="cell-dist">0m</span>
+						</div>
+					</button>
+				{/if}
 				{#each profiles as profile}
 					{@const unread = unreadFrom(profile.did)}
 					{@const hasReq = hasRequest(profile.did)}
