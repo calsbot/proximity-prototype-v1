@@ -875,6 +875,8 @@
 		flex-shrink: 0;
 		padding-top: 0;
 		margin-top: 0;
+		position: relative;
+		z-index: 1000;
 	}
 	.grid-container {
 		overflow: visible !important;
