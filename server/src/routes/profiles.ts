@@ -45,7 +45,7 @@ profileRoutes.get('/discover', async (c) => {
 
 	// Filter with SQL for stale/hidden, then match geohash cells in JS
 	// SQL LIKE with 93+ OR conditions is too slow — but we can at least skip stale/hidden in SQL
-	const staleThresholdSec = Math.floor((Date.now() - 30 * 24 * 60 * 60 * 1000) / 1000);
+	const staleThresholdSec = Math.floor((Date.now() - 24 * 60 * 60 * 1000) / 1000);
 	const blockedArray = [...blockedDids];
 	const blockedPlaceholders = blockedArray.length > 0 ? blockedArray.map(() => '?').join(',') : null;
 
@@ -191,7 +191,7 @@ profileRoutes.post('/discover', async (c) => {
 	}
 
 	// Filter with SQL for stale/hidden, then match geohash cells in JS
-	const staleThresholdSec = Math.floor((Date.now() - 30 * 24 * 60 * 60 * 1000) / 1000);
+	const staleThresholdSec = Math.floor((Date.now() - 24 * 60 * 60 * 1000) / 1000);
 	const blockedArray = [...blockedDids];
 	const blockedPlaceholders = blockedArray.length > 0 ? blockedArray.map(() => '?').join(',') : null;
 

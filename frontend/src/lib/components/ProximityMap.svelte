@@ -52,6 +52,7 @@
 		circle: L.Circle;
 		lat: number;
 		lon: number;
+		did?: string;
 	}> = [];
 	let userMarker: L.CircleMarker | undefined;
 
@@ -61,10 +62,11 @@
 
 	function getPresence(lastSeen: string): Presence {
 		if (!lastSeen) return 'cold';
-		const ms = new Date(lastSeen).getTime();
+		const num = Number(lastSeen);
+		const ms = num > 0 && num < 1e12 ? num * 1000 : new Date(lastSeen).getTime();
 		if (isNaN(ms)) return 'cold';
 		const ago = Date.now() - ms;
-		if (ago < 5 * 60_000) return 'active';
+		if (ago < 60 * 60_000) return 'active';
 		if (ago < 24 * 60 * 60_000) return 'idle';
 		return 'cold';
 	}
@@ -320,12 +322,18 @@
 		}
 	}
 
+	let openPopupDid: string | null = null;
+
 	function rebuildMarkers() {
 		if (!map || !clusterGroup || !uncertaintyLayer) return;
+
+		// Remember which popup was open before rebuild
+		const previousOpenDid = openPopupDid;
 
 		clusterGroup.clearLayers();
 		uncertaintyLayer.clearLayers();
 		profileMarkers = [];
+		knownDids.clear();
 
 		let visible: MapProfile[];
 		if (activeFilter === 'all') {
@@ -336,6 +344,7 @@
 
 		for (const profile of visible) {
 			if (!profile.geohashCell) continue;
+			knownDids.add(profile.did);
 
 			const bounds = geohashDecode(profile.geohashCell);
 			const [jx, jy] = didToJitter(profile.did);
@@ -357,7 +366,9 @@
 				className: 'map-popup-container',
 				maxWidth: 260,
 				minWidth: 200,
-				closeButton: false,
+				closeButton: true,
+				autoPan: true,
+				autoPanPadding: L.point(20, 60),
 			});
 
 			dot.on('click', () => {
@@ -366,9 +377,11 @@
 
 			dot.on('popupclose', () => {
 				dot.setZIndexOffset(0);
+				if (openPopupDid === profile.did) openPopupDid = null;
 			});
 
 			dot.on('popupopen', () => {
+				openPopupDid = profile.did;
 				setTimeout(() => {
 					const btn = document.querySelector('.popup-msg-btn[data-did="' + profile.did + '"]');
 					if (btn) {
@@ -378,7 +391,15 @@
 			});
 
 			clusterGroup.addLayer(dot);
-			profileMarkers.push({ marker: dot, circle: null as any, lat, lon });
+			profileMarkers.push({ marker: dot, circle: null as any, lat, lon, did: profile.did });
+		}
+
+		// Re-open popup that was open before rebuild
+		if (previousOpenDid) {
+			const entry = profileMarkers.find(m => m.did === previousOpenDid);
+			if (entry) {
+				setTimeout(() => entry.marker.openPopup(), 50);
+			}
 		}
 
 		// Apply collision avoidance + zoom-based visibility
@@ -401,6 +422,7 @@
 			zoom: DEFAULT_ZOOM,
 			zoomControl: false,
 			attributionControl: true,
+			tap: false,
 		});
 
 		L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
@@ -477,24 +499,96 @@
 				getDecryptedAvatarUrl(mediaId, p.avatarKey, p.avatarNonce).then(url => {
 					if (url) {
 						decryptedAvatars[mediaId] = url;
-						// Rebuild markers now that we have the decrypted URL
-						if (mounted) rebuildMarkers();
+						// Update just this marker's icon instead of rebuilding all
+						const entry = profileMarkers.find(m => m.did === p.did);
+						if (entry) {
+							const presence = getPresence(p.lastSeen);
+							entry.marker.setIcon(makeProfileIcon(p, presenceColor(presence), presenceOpacity(presence)));
+						}
 					}
 				});
 			}
 		}
 	});
 
+	// Track known DIDs to avoid re-adding existing markers
+	let knownDids = new Set<string>();
+	let lastFilter = activeFilter;
+
 	// React to profile / filter changes
 	$effect(() => {
-		// Read reactive deps to establish tracking
 		const p = profiles;
 		const f = activeFilter;
 		const g = groups;
 
-		if (mounted) {
+		if (!mounted || !map || !clusterGroup) return;
+
+		// Full rebuild if filter changed
+		if (f !== lastFilter) {
+			lastFilter = f;
+			knownDids.clear();
 			rebuildMarkers();
+			return;
 		}
+
+		// Incremental: only add new profiles
+		let visible: MapProfile[];
+		if (f === 'all') {
+			visible = p;
+		} else {
+			visible = p.filter(pr => pr.sharedGroups.some(gr => gr.id === f));
+		}
+
+		const newProfiles = visible.filter(pr => !knownDids.has(pr.did));
+		if (newProfiles.length === 0) return;
+
+		for (const profile of newProfiles) {
+			if (!profile.geohashCell) continue;
+			knownDids.add(profile.did);
+
+			const bounds = geohashDecode(profile.geohashCell);
+			const [jx, jy] = didToJitter(profile.did);
+			const margin = 0.05;
+			const lat = bounds.lat.min + (margin + jy * (1 - 2 * margin)) * (bounds.lat.max - bounds.lat.min);
+			const lon = bounds.lon.min + (margin + jx * (1 - 2 * margin)) * (bounds.lon.max - bounds.lon.min);
+
+			const presence = getPresence(profile.lastSeen);
+			const color = presenceColor(presence);
+			const opacity = presenceOpacity(presence);
+
+			const dot = L.marker([lat, lon], {
+				icon: makeProfileIcon(profile, color, opacity),
+			});
+
+			dot.bindPopup(buildPopupContent(profile), {
+				className: 'map-popup-container',
+				maxWidth: 260,
+				minWidth: 200,
+				closeButton: true,
+				autoPan: true,
+				autoPanPadding: L.point(20, 60),
+			});
+
+			dot.on('click', () => { dot.setZIndexOffset(1000); });
+			dot.on('popupclose', () => {
+				dot.setZIndexOffset(0);
+				if (openPopupDid === profile.did) openPopupDid = null;
+			});
+			dot.on('popupopen', () => {
+				openPopupDid = profile.did;
+				setTimeout(() => {
+					const btn = document.querySelector('.popup-msg-btn[data-did="' + profile.did + '"]');
+					if (btn) {
+						btn.addEventListener('click', () => handleMessage(profile));
+					}
+				}, 10);
+			});
+
+			clusterGroup.addLayer(dot);
+			profileMarkers.push({ marker: dot, circle: null as any, lat, lon, did: profile.did });
+		}
+
+		updateTooltips();
 	});
 
 	onDestroy(() => {

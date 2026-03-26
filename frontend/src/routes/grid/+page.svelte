@@ -155,10 +155,10 @@
 		if (filterHasPic) {
 			list = list.filter(p => !!p.avatarMediaId);
 		}
-		// Online filter (seen in last 5 minutes)
+		// Online filter (seen in last hour)
 		if (filterOnline) {
-			const fiveMinAgo = Date.now() - 5 * 60 * 1000;
-			list = list.filter(p => p.lastSeen && (Number(p.lastSeen) * 1000) > fiveMinAgo);
+			const oneHourAgo = Date.now() - 60 * 60 * 1000;
+			list = list.filter(p => p.lastSeen && (Number(p.lastSeen) * 1000) > oneHourAgo);
 		}
 		return [...list].sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0) || a.did.localeCompare(b.did));
 	});
@@ -334,7 +334,7 @@
 						refreshProfiles(cells);
 					}
 				}
-			}, 15000);
+			}, 60000);
 		}
 	}
 
@@ -553,7 +553,7 @@
 		const ms = num > 0 && num < 1e12 ? num * 1000 : new Date(lastSeen).getTime();
 		if (isNaN(ms)) return 'away';
 		const ago = Date.now() - ms;
-		if (ago < 30 * 60 * 1000) return 'online';
+		if (ago < 60 * 60 * 1000) return 'online';
 		if (ago < 3 * 60 * 60 * 1000) return 'idle';
 		return 'away';
 	}
@@ -776,7 +776,13 @@
 			<div class="map-wrapper">
 				{#if loc.lat && loc.lon}
 					<ProximityMap
-						profiles={sortedProfiles}
+						profiles={sortedProfiles.filter(p => {
+							if (filterOnline) {
+								const oneHourAgo = Date.now() - 60 * 60 * 1000;
+								if (!p.lastSeen || (Number(p.lastSeen) * 1000) <= oneHourAgo) return false;
+							}
+							return true;
+						})}
 						userLat={loc.lat}
 						userLon={loc.lon}
 						activeFilter={'all'}
