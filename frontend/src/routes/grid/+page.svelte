@@ -861,7 +861,7 @@
 	.grid-page.map-mode {
 		display: flex;
 		flex-direction: column;
-		height: calc(100dvh - max(12px, var(--safe-top)) - var(--nav-height) - var(--safe-bottom));
+		height: calc(100dvh - max(12px, var(--safe-top)) - var(--nav-height) - var(--safe-bottom) - var(--email-bar-height, 0px));
 		margin-bottom: -24px; /* eat main padding-bottom (16px) + app nav gap (8px) */
 		overflow: hidden;
 	}
