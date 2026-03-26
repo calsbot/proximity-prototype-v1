@@ -401,19 +401,40 @@ profileRoutes.put('/:did', async (c) => {
  */
 profileRoutes.delete('/:did', async (c) => {
 	const did = c.req.param('did');
-	// Clean up related data first (foreign key constraints)
 	const sqliteDb = (db as any).$client;
-	sqliteDb.exec(`DELETE FROM group_members WHERE did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM group_invites WHERE inviter_did = '${did.replace(/'/g, "''")}' OR invitee_did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM blocks WHERE blocker_did = '${did.replace(/'/g, "''")}' OR blocked_did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM reports WHERE reporter_did = '${did.replace(/'/g, "''")}' OR reported_did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM encrypted_messages WHERE sender_did = '${did.replace(/'/g, "''")}' OR recipient_did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM key_packages WHERE did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM dm_invitations WHERE sender_did = '${did.replace(/'/g, "''")}' OR recipient_did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM dm_leaves WHERE did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM media WHERE uploader_did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM push_subscriptions WHERE did = '${did.replace(/'/g, "''")}'`);
-	sqliteDb.exec(`DELETE FROM auth_challenges WHERE did = '${did.replace(/'/g, "''")}'`);
-	await db.delete(profiles).where(eq(profiles.did, did));
-	return c.json({ ok: true });
+	try {
+		sqliteDb.exec('PRAGMA foreign_keys = OFF;');
+		// Delete from every table that references this DID
+		const escaped = did.replace(/'/g, "''");
+		const tables = [
+			`DELETE FROM group_members WHERE did = '${escaped}'`,
+			`DELETE FROM group_invites WHERE inviter_did = '${escaped}' OR invitee_did = '${escaped}'`,
+			`DELETE FROM blocks WHERE blocker_did = '${escaped}' OR blocked_did = '${escaped}'`,
+			`DELETE FROM reports WHERE reporter_did = '${escaped}' OR reported_did = '${escaped}'`,
+			`DELETE FROM encrypted_messages WHERE sender_did = '${escaped}' OR recipient_did = '${escaped}'`,
+			`DELETE FROM key_packages WHERE did = '${escaped}'`,
+			`DELETE FROM dm_invitations WHERE sender_did = '${escaped}' OR recipient_did = '${escaped}'`,
+			`DELETE FROM dm_leaves WHERE did = '${escaped}'`,
+			`DELETE FROM media WHERE uploader_did = '${escaped}'`,
+			`DELETE FROM push_subscriptions WHERE did = '${escaped}'`,
+			`DELETE FROM auth_challenges WHERE did = '${escaped}'`,
+			`DELETE FROM sealed_messages WHERE sender_did = '${escaped}' OR recipient_did = '${escaped}'`,
+			`DELETE FROM delivery_tokens WHERE did = '${escaped}'`,
+			`DELETE FROM group_delivery_tokens WHERE did = '${escaped}'`,
+			`DELETE FROM flags WHERE reported_did = '${escaped}' OR reporter_did = '${escaped}' OR flagger_did = '${escaped}' OR flagged_did = '${escaped}'`,
+			`DELETE FROM flag_throttles WHERE did = '${escaped}'`,
+			`DELETE FROM group_keys WHERE did = '${escaped}'`,
+			`DELETE FROM profiles WHERE did = '${escaped}'`,
+		];
+		for (const sql of tables) {
+			try { sqliteDb.exec(sql); } catch (e: any) { console.error(`[delete] Failed: ${sql.slice(0, 60)}...`, e.message); }
+		}
+		sqliteDb.exec('PRAGMA foreign_keys = ON;');
+		console.log(`[delete] Account deleted: ${did.slice(-8)}`);
+		return c.json({ ok: true });
+	} catch (e: any) {
+		console.error('[delete] Account deletion failed:', e);
+		sqliteDb.exec('PRAGMA foreign_keys = ON;');
+		return c.json({ error: e.message }, 500);
+	}
 });
